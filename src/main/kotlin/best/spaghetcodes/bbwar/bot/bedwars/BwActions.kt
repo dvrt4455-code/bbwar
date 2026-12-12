@@ -30,7 +30,8 @@ object BwActions {
                 against.z + 0.5 + side.frontOffsetZ * 0.5
             )
             if (BwWorld.eyes().distanceTo(hit) > 4.4) continue
-            val off = BwAim.lookAt(hit, 40f)
+            // somewhere on that face, not its exact centre
+            val off = BwAim.lookAt(BwHuman.sloppy(hit, spot, 1.6), 40f)
             if (off > 12f) return false // still turning
             val placed = mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, hit)
             if (placed) p.swingItem()
@@ -50,7 +51,7 @@ object BwActions {
             pos.y + 0.5 + face.frontOffsetY * 0.45,
             pos.z + 0.5 + face.frontOffsetZ * 0.45
         )
-        val off = BwAim.lookAt(hit, 40f)
+        val off = BwAim.lookAt(BwHuman.sloppy(hit, pos, 1.6), 40f)
         if (off < 20f) {
             mc.playerController.onPlayerDamageBlock(pos, face)
             p.swingItem()

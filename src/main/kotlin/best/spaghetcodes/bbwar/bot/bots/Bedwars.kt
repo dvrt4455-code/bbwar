@@ -5,6 +5,11 @@ import best.spaghetcodes.bbwar.bot.BotBase
 import best.spaghetcodes.bbwar.bot.DebugLog
 import best.spaghetcodes.bbwar.bot.StateManager
 import best.spaghetcodes.bbwar.bot.bedwars.BwActions
+import best.spaghetcodes.bbwar.bot.bedwars.BwHuman
+import best.spaghetcodes.bbwar.bot.features.MeleeBrain
+import best.spaghetcodes.bbwar.bot.player.Combat
+import best.spaghetcodes.bbwar.utils.RandomUtils
+import best.spaghetcodes.bbwar.utils.TimeUtils
 import best.spaghetcodes.bbwar.bot.bedwars.BwWorld
 import best.spaghetcodes.bbwar.bot.bedwars.Navigator
 import best.spaghetcodes.bbwar.bot.bedwars.Shop
@@ -72,6 +77,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         fighting = false
         stuckCount = 0
         collectUntilIron = DuckDueller.config?.bedwarsIron ?: 36
+        BwHuman.newGame()     // this game's movement style
+        MeleeBrain.newMatch() // and fighting style
         go(Step.SCAN)
         ChatUtils.info("Bed Wars: looking for the beds...")
         DebugLog.event("bedwars: game start at ${spawn}, health ${p.health}")
@@ -219,9 +226,20 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             val item = BwWorld.nearestItem("ingotIron", Vec3(s.x + 0.5, s.y.toDouble(), s.z + 0.5), 25.0)
             if (item != null) generator = BlockPos(item.posX, item.posY, item.posZ)
         }
-        val g = generator ?: return
+        val g = generator
+        if (g == null) {
+            BwHuman.idle(safeAround())
+            return
+        }
         Navigator.goTo(g, 0.6, false)
-        Navigator.tick()
+        if (Navigator.tick() == Navigator.Status.ARRIVED) BwHuman.idle(safeAround()) // look around while it piles up
+    }
+
+    /** Ground all around us (a small step or hop can't drop us into the void). */
+    private fun safeAround(): Boolean {
+        val f = BwWorld.feet()
+        for (dx in -1..1) for (dz in -1..1) if (!BwWorld.solid(f.add(dx, -1, dz))) return false
+        return true
     }
 
     private fun toShop() {
@@ -350,7 +368,43 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             Movement.stopSneaking()
             Movement.startSprinting()
         }
-        if (dist > 2.4f) Movement.startForward() else Movement.stopForward()
+        if (!tapping) {
+            if (dist > MeleeBrain.comboStopDist) Movement.startForward() else Movement.stopForward()
+        }
+        // strafe like a player (committed, late reactions, the odd fake) but never toward an edge
+        val enemy = opponent()
+        if (!edge && enemy != null) {
+            when (MeleeBrain.strafe(mc.thePlayer, MeleeBrain.awayFromTheirAim(mc.thePlayer, enemy), true)) {
+                -1 -> { Movement.stopRight(); Movement.startLeft() }
+                1 -> { Movement.stopLeft(); Movement.startRight() }
+                else -> Movement.clearLeftRight()
+            }
+        } else {
+            Movement.clearLeftRight()
+        }
+    }
+
+    private var tapping = false
+
+    /** We hit them: w-tap most hits (varied), sometimes an s-tap, sometimes nothing. */
+    override fun onAttack() {
+        if (!fighting) return
+        val r = RandomUtils.randomDoubleInRange(0.0, 1.0)
+        if (r < MeleeBrain.wTapChance) {
+            val t = RandomUtils.randomIntInRange(65, 150)
+            Combat.wTap(t)
+            tapping = true
+            TimeUtils.setTimeout(fun () { tapping = false }, t)
+        } else if (r < MeleeBrain.wTapChance + 0.08) {
+            val t = RandomUtils.randomIntInRange(50, 90)
+            Movement.stopForward()
+            Combat.sTap(t)
+            tapping = true
+            TimeUtils.setTimeout(fun () {
+                tapping = false
+                if (fighting) Movement.startForward()
+            }, t + RandomUtils.randomIntInRange(10, 40))
+        }
     }
 
     private fun stopFight() {

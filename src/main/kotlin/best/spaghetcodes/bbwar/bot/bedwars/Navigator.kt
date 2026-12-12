@@ -28,6 +28,8 @@ object Navigator {
     private var lastProgressAt = 0L
     private var placeCooldown = 0
     private var lastTick = -1
+    private var bridging = false       // were we placing blocks last tick (to hesitate when a bridge starts)
+    private var sprintJumping = false  // this open-ground stretch: sprint-jump it
 
     fun goTo(t: BlockPos, arriveWithin: Double, allowBridge: Boolean) {
         if (target == null || target != t) {
@@ -88,7 +90,7 @@ object Navigator {
         if (BwWorld.solid(c) || BwWorld.solid(c.up())) {
             val canStepUp = BwWorld.solid(c) && !BwWorld.solid(c.up()) && !BwWorld.solid(c.up(2)) && !BwWorld.solid(f.up(2))
             if (canStepUp) {
-                face(c, 10f)
+                face(c, BwHuman.walkPitch() - 6f)
                 Movement.stopSneaking()
                 Movement.startForward()
                 if (p.onGround) Movement.singleJump(RandomUtils.randomIntInRange(120, 180))
@@ -114,15 +116,25 @@ object Navigator {
                 Movement.stopForward()
                 return Status.NO_BLOCKS
             }
+            if (!bridging) {
+                bridging = true
+                sprintJumping = false
+                BwHuman.maybeHesitate() // a moment's pause at the edge before starting to bridge
+            }
             Movement.stopSprinting()
             Movement.startSneaking() // sneaking: can't walk off the edge
-            Movement.startForward()
-            if (placeCooldown == 0 && BwActions.placeAt(need)) placeCooldown = 2
+            if (BwHuman.hesitating()) Movement.stopForward() else Movement.startForward()
+            if (placeCooldown == 0 && BwActions.placeAt(need)) placeCooldown = BwHuman.placeDelay()
             return Status.MOVING
+        }
+        if (bridging) {
+            bridging = false
+            // back on open ground: maybe sprint-jump this stretch, like players do
+            sprintJumping = RandomUtils.randomDoubleInRange(0.0, 1.0) < BwHuman.sprintJumpChance
         }
 
         // ---- plain walking; sneak when the ground beside the next block is missing (on a bridge / near an edge)
-        face(c, 18f)
+        face(c, BwHuman.walkPitch())
         val edgy = SIDES.any { !BwWorld.solid(cg.offset(it)) }
         if (edgy) {
             Movement.stopSprinting()
@@ -130,15 +142,28 @@ object Navigator {
         } else {
             Movement.stopSneaking()
             Movement.startSprinting()
+            // sprint-jump across open ground (only where the next few blocks have ground and nothing in the way)
+            if (sprintJumping && p.onGround && dist > 5 && clearAhead(f, dir, 3)) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         }
         Movement.startForward()
         return Status.MOVING
     }
 
-    /** Turn toward the middle of a block, looking slightly down. */
+    /** The next n blocks in this direction have ground under them and room to pass. */
+    private fun clearAhead(from: BlockPos, dir: EnumFacing, n: Int): Boolean {
+        var c = from
+        for (i in 1..n) {
+            c = c.offset(dir)
+            if (!BwWorld.solid(c.down()) || BwWorld.solid(c) || BwWorld.solid(c.up()) || BwWorld.solid(c.up(2))) return false
+        }
+        return true
+    }
+
+    /** Turn toward (roughly) the middle of a block, looking ahead/down by the given pitch. */
     private fun face(c: BlockPos, pitch: Float) {
         val p = mc.thePlayer
-        val yaw = Math.toDegrees(atan2(c.z + 0.5 - p.posZ, c.x + 0.5 - p.posX)).toFloat() - 90f
+        val aim = BwHuman.sloppy(BwWorld.center(c), c, 2.5)
+        val yaw = Math.toDegrees(atan2(aim.zCoord - p.posZ, aim.xCoord - p.posX)).toFloat() - 90f
         BwAim.turnTo(yaw, pitch, 30f)
     }
 }
