@@ -271,18 +271,15 @@ object Navigator {
         // where to go: open ground -> the furthest route point in a straight line; a corner on a narrow path ->
         // the middle of the corner block first; otherwise the next step (with centring on narrow paths)
         val far = if (!narrow) furthestStraight(f) else null
-        val atCorner = far == null && prevDir != null && prevDir != dir && cornerDist > (if (narrow) 0.25 else 0.4)
-        val goal = far ?: if (atCorner) cur else next
-        var gx = goal.x + 0.5 - p.posX
-        var gz = goal.z + 0.5 - p.posZ
-        if (!atCorner && narrow && far == null) {
-            // aim along the bridge's centre line a little ahead (not at a point right under our feet)
-            gx = next.x + 0.5 + dir.frontOffsetX * 1.5 - p.posX
-            gz = next.z + 0.5 + dir.frontOffsetZ * 1.5 - p.posZ
-        }
-        // the camera looks where we're heading overall (the route ahead), not at the corner under our feet
-        val lookYaw = if (far != null) Math.toDegrees(atan2(gz, gx)).toFloat() - 90f
-                      else Math.toDegrees(atan2(next.z + 0.5 + dir.frontOffsetZ * 2.0 - p.posZ, next.x + 0.5 + dir.frontOffsetX * 2.0 - p.posX)).toFloat() - 90f
+        // follow the route like a player: steer at a point a little way further along it ("pure pursuit"). On
+        // open ground, at the furthest route point we can see in a straight line instead.
+        val carrot = if (far != null) doubleArrayOf(far.x + 0.5, far.z + 0.5) else pursuit(p.posX, p.posZ, if (narrow) 0.9 else 1.6)
+        val gx = carrot[0] - p.posX
+        val gz = carrot[1] - p.posZ
+        val atCorner = false
+        // the camera looks a bit further along the route than the feet go (players look where they're going)
+        val view = if (far != null) carrot else pursuit(p.posX, p.posZ, 3.0)
+        val lookYaw = Math.toDegrees(atan2(view[1] - p.posZ, view[0] - p.posX)).toFloat() - 90f
         BwAim.turnTo(lookYaw, BwHuman.walkPitch(), 20f)
         val forwardish = moveToward(gx, gz, !atCorner)
         // sprint-jump clear straight stretches when we're facing the way we go
@@ -290,6 +287,47 @@ object Navigator {
         if (!narrow && forwardish && p.onGround && dist > 4 && gd > 3.5 && RandomUtils.randomIntInRange(0, 99) < 85)
             Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         return Status.MOVING
+    }
+
+    /**
+     * The point [look] blocks further along the route (horizontally) than where we are closest to it.
+     */
+    private fun pursuit(px: Double, pz: Double, look: Double): DoubleArray {
+        val from = maxOf(0, idx - 1)
+        val to = minOf(path.size - 1, idx + 10)
+        if (to <= from) return doubleArrayOf(path[to].x + 0.5, path[to].z + 0.5)
+        // closest point on the route's segments
+        var bestSeg = from
+        var bestT = 0.0
+        var bestD = Double.MAX_VALUE
+        for (k in from until to) {
+            val ax = path[k].x + 0.5; val az = path[k].z + 0.5
+            val bx = path[k + 1].x + 0.5; val bz = path[k + 1].z + 0.5
+            val dx = bx - ax; val dz = bz - az
+            val len2 = dx * dx + dz * dz
+            val t = if (len2 < 1e-6) 0.0 else (((px - ax) * dx + (pz - az) * dz) / len2).coerceIn(0.0, 1.0)
+            val cx = ax + dx * t; val cz = az + dz * t
+            val d = (px - cx) * (px - cx) + (pz - cz) * (pz - cz)
+            if (d < bestD) { bestD = d; bestSeg = k; bestT = t }
+        }
+        // walk [look] further along
+        var left = look
+        var k = bestSeg
+        var t = bestT
+        while (k < to) {
+            val ax = path[k].x + 0.5; val az = path[k].z + 0.5
+            val bx = path[k + 1].x + 0.5; val bz = path[k + 1].z + 0.5
+            val segLen = sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az))
+            val rest = segLen * (1 - t)
+            if (rest >= left && segLen > 1e-6) {
+                val tt = t + left / segLen
+                return doubleArrayOf(ax + (bx - ax) * tt, az + (bz - az) * tt)
+            }
+            left -= rest
+            k++
+            t = 0.0
+        }
+        return doubleArrayOf(path[to].x + 0.5, path[to].z + 0.5)
     }
 
     /**

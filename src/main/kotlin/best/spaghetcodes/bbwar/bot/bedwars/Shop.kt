@@ -86,7 +86,55 @@ object Shop {
      * One hotbar fix per call: put the first item that isn't where [HOTBAR] wants it into its slot (a hotbar
      * swap click on the item). False when everything is in place.
      */
-    private fun arrangeStep(container: net.minecraft.inventory.Container, shopSlots: Int): Boolean {
+    private var sortNextAt = 0L
+    private var sortMoves = 0
+    private var lastSortFrom = -1
+
+    /**
+     * After shopping: open our inventory (E), put sword / blocks / tools / golden apples on the hotbar, close.
+     * Call every tick with when the sorting started; true when done.
+     */
+    fun sortHotbar(started: Long): Boolean {
+        val now = System.currentTimeMillis()
+        val p = mc.thePlayer ?: return true
+        if (now - started > 5000 || sortMoves >= 8) return finishSort()
+        if (mc.currentScreen !is net.minecraft.client.gui.inventory.GuiInventory) {
+            if (mc.currentScreen != null) return false // the shop is still closing
+            if (!needsSort(p.inventoryContainer)) return finishSort()
+            mc.displayGuiScreen(net.minecraft.client.gui.inventory.GuiInventory(p))
+            sortNextAt = now + RandomUtils.randomIntInRange(200, 350)
+            return false
+        }
+        if (now < sortNextAt) return false
+        sortNextAt = now + RandomUtils.randomIntInRange(150, 300)
+        // the player inventory container: 9..35 main inventory, 36..44 the hotbar
+        if (!arrangeStep(p.inventoryContainer, 9 - 0, playerContainer = true)) return finishSort()
+        sortMoves++
+        return false
+    }
+
+    private fun finishSort(): Boolean {
+        if (mc.currentScreen is net.minecraft.client.gui.inventory.GuiInventory) mc.thePlayer.closeScreen()
+        sortMoves = 0
+        lastSortFrom = -1
+        return true
+    }
+
+    private fun needsSort(c: net.minecraft.inventory.Container): Boolean {
+        for ((slot, kinds) in HOTBAR) {
+            val have = kinds.firstOrNull { k -> (9..44).any { c.inventorySlots[it].stack?.unlocalizedName?.contains(k) == true } } ?: continue
+            val here = c.inventorySlots[36 + slot].stack
+            if (here == null || !here.unlocalizedName.contains(have)) {
+                // only worth it if one is somewhere we could move it from
+                if ((9..44).any { it != 36 + slot && c.inventorySlots[it].stack?.unlocalizedName?.contains(have) == true }) return true
+            }
+        }
+        return false
+    }
+
+    private fun arrangeStep(container: net.minecraft.inventory.Container, shopSlotsIn: Int, playerContainer: Boolean = false): Boolean {
+        // the 36 player slots start here in this container (main inventory first, then the hotbar)
+        val shopSlots = if (playerContainer) 9 else shopSlotsIn
         fun stackAt(hotbar: Int) = container.inventorySlots[shopSlots + 27 + hotbar].stack
         fun matches(st: net.minecraft.item.ItemStack?, kinds: List<String>) = st != null && kinds.any { st.unlocalizedName.contains(it) }
         val usedSlots = HashSet<Int>()
@@ -111,8 +159,10 @@ object Shop {
                 from = ci; break
             }
             if (from < 0) continue
+            if (from == lastSortFrom) return false // the same move again: it didn't take, stop
+            lastSortFrom = from
             mc.playerController.windowClick(container.windowId, from, slot, 2, mc.thePlayer)
-            DebugLog.event("bedwars shop: moved ${ChatUtils.removeFormatting(container.inventorySlots[shopSlots + 27 + slot].stack?.displayName ?: "?")} to hotbar slot ${slot + 1}")
+            DebugLog.event("bedwars inventory: moved ${ChatUtils.removeFormatting(container.inventorySlots[shopSlots + 27 + slot].stack?.displayName ?: "?")} to hotbar slot ${slot + 1}")
             return true
         }
         return false
@@ -154,12 +204,6 @@ object Shop {
         val shopSlots = container.inventorySlots.size - 36 // the rest is our own inventory
         val want = wants.firstOrNull { !it.enough() && iron >= it.iron && gold >= it.gold && emerald >= it.emerald }
         if (want == null || ++tries > 40) {
-            // done buying: tidy the hotbar while the shop is open (like players do), then close
-            if (arranging < 12 && arrangeStep(container, shopSlots)) {
-                arranging++
-                return false
-            }
-            arranging = 0
             mc.thePlayer.closeScreen()
             busy = false
             return true

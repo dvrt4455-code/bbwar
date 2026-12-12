@@ -94,7 +94,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             else -> "/play bedwars_four_four"
         }
 
-    private enum class Step { IDLE, FIND_GEN, SCAN, COLLECT, TO_SHOP, SHOPPING, TO_BED, BREAK_BED, HUNT, HOME, DEAD }
+    private enum class Step { IDLE, FIND_GEN, SCAN, COLLECT, TO_SHOP, SHOPPING, SORT, TO_BED, BREAK_BED, HUNT, HOME, DEAD }
 
     private var step = Step.IDLE
     private var inGame = false
@@ -225,6 +225,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (me.isOnSameTeam(e) || sameArmorColor(me, e)) continue
             // Hypixel's NPCs / hologram players: scrambled names and not in the tab list
             if (e.name.contains("§") || mc.netHandler?.getPlayerInfo(e.uniqueID) == null) continue
+            if (armorColor(e) == null) continue // shopkeepers and other NPCs wear no team armour
             // the one that matters: close AND on about our level (reachable) beats one far above / below us
             val dy = Math.abs(e.posY - me.posY)
             val d = me.getDistanceSqToEntity(e) + (if (dy > 3) 400.0 + dy * dy * 4 else 0.0)
@@ -320,6 +321,10 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             val raider = bedRaider()
             val home = ownBed
             if (raider != null && home != null && p.getDistanceSq(home) < 80.0 * 80.0) {
+                if (step == Step.SORT) {
+                    if (mc.currentScreen != null) mc.thePlayer.closeScreen()
+                    go(nextTarget())
+                }
                 if (step == Step.SHOPPING) {
                     Shop.abort()
                     go(Step.TO_SHOP) // back to the shop once it's dealt with
@@ -349,7 +354,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 DebugLog.event("bedwars: bed safe again")
             }
         }
-        if (!fighting && step != Step.SHOPPING && lootShopping()) return
+        if (!fighting && step != Step.SHOPPING && step != Step.SORT && lootShopping()) return
 
         // fighting comes first when someone is close
         val enemy = opponent()
@@ -372,7 +377,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             chase(enemy)
             return
         }
-        if (DuckDueller.config?.bedwarsFight != false && enemy != null && enemyDist < 6f && reachable && step != Step.SHOPPING) {
+        if (DuckDueller.config?.bedwarsFight != false && enemy != null && enemyDist < 6f && reachable && step != Step.SHOPPING && step != Step.SORT) {
             if (!fighting) {
                 fighting = true
                 Navigator.stop()
@@ -393,7 +398,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         //  someone closing in on us, on our level -> meet them
         //  someone close on open ground -> run at them
         //  someone bridging over to our island while we're home -> wait where their bridge lands, knock them off
-        if (DuckDueller.config?.bedwarsFight != false && enemy != null && step != Step.SHOPPING && step != Step.FIND_GEN) {
+        if (DuckDueller.config?.bedwarsFight != false && enemy != null && step != Step.SHOPPING && step != Step.SORT && step != Step.FIND_GEN) {
             val home = ownBed ?: generator
             val atOurBed = home != null && !ownBedGone && enemy.getDistanceSq(home) < 10.0 * 10.0 &&
                 abs(enemy.posY - home.y) < 4 && p.getDistanceSq(home) < 40.0 * 40.0
@@ -442,7 +447,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             }
             Step.COLLECT -> collect()
             Step.TO_SHOP -> toShop()
-            Step.SHOPPING -> if (Shop.tick()) afterShopping()
+            Step.SHOPPING -> if (Shop.tick()) { sortStart = 0L; go(Step.SORT) }
+            Step.SORT -> if (Shop.sortHotbar(sortStartOrNow())) afterShopping()
             Step.TO_BED -> toBed()
             Step.BREAK_BED -> breakBed()
             Step.HUNT -> hunt()
@@ -750,6 +756,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private var shopTripStart = 0L
     private var lootTrip = false
+    private var sortStart = 0L
+    private fun sortStartOrNow(): Long { if (sortStart == 0L) sortStart = System.currentTimeMillis(); return sortStart }
     private var lastLootCheck = 0L
 
     /**
@@ -1298,6 +1306,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (e === me || e.isInvisible || e.isDead || e.health <= 0f || e.isSpectator) continue
             if (me.isOnSameTeam(e) || sameArmorColor(me, e)) continue
             if (e.name.contains("§") || mc.netHandler?.getPlayerInfo(e.uniqueID) == null) continue
+            if (armorColor(e) == null) continue
             val d = e.getDistanceSq(bed)
             if (abs(e.posY - bed.y) > 8) continue
             // near it (24), or further out (32) while the defence is being broken or they're coming at it
@@ -1337,7 +1346,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (groundToward(180f)) Movement.startBackward() else Movement.stopBackward()
             return true
         }
-        if (step == Step.SHOPPING || step == Step.FIND_GEN || Navigator.isBridging()) return false
+        if (step == Step.SHOPPING || step == Step.SORT || step == Step.FIND_GEN || Navigator.isBridging()) return false
         if (eatingUntil != 0L) { eatingUntil = 0L; Movement.stopBackward() }
         if (p.health > eatAt() || now - lastEat < 6000) return false
         if (p.isPotionActive(net.minecraft.potion.Potion.regeneration)) return false
