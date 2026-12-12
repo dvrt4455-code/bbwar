@@ -60,6 +60,9 @@ object Navigator {
     fun stop() {
         target = null
         path = emptyList()
+        bridging = false
+        bridgeDir = null
+        Movement.stopBackward()
         Movement.stopForward()
         Movement.stopSneaking()
         Movement.stopSprinting()
@@ -104,13 +107,12 @@ object Navigator {
         }
 
         val f = BwWorld.feet()
-        // hanging over an edge (sneaking) with nothing under us: put a block there first
-        if (!BwWorld.solid(f.down()) && p.onGround && bridge) {
-            if (BwWorld.blockCount() == 0) return noBlocks()
-            Movement.startSneaking()
-            Movement.stopForward()
-            if (placeCooldown == 0 && BwActions.placeAt(f.down())) placeCooldown = BwHuman.placeDelay()
-            return Status.MOVING
+        // in the middle of a speed bridge (maybe hanging over the edge): keep going
+        if (bridging && bridge) {
+            val d = bridgeDir
+            if (d != null && !BwWorld.solid(f.down().offset(d)) || (!BwWorld.solid(f.down()) && p.onGround)) {
+                if (d != null && stillBridging(f, d)) return speedBridge(d)
+            }
         }
 
         if (path.isEmpty() || idx >= path.size - 1 || (now - plannedAt > 5000 && !bridging)) {
@@ -167,27 +169,28 @@ object Navigator {
             return Status.MOVING
         }
 
-        // ---- no ground ahead at this level: bridge
+        // ---- no ground ahead at this level: speed bridge
         if (next.y == f.y && !BwWorld.solid(next.down())) {
             if (!bridge) {
                 Movement.stopForward()
                 path = emptyList()
                 return Status.MOVING
             }
-            if (BwWorld.blockCount() == 0) return noBlocks()
             if (!bridging) {
                 bridging = true
                 sprintJumping = false
-                BwHuman.maybeHesitate() // a moment's pause at the edge before starting to bridge
+                Movement.stopForward()
+                Movement.stopSprinting()
             }
-            Movement.stopSprinting()
-            Movement.startSneaking() // sneaking: can't walk off the edge
-            if (BwHuman.hesitating()) Movement.stopForward() else Movement.startForward()
-            if (placeCooldown == 0 && BwActions.placeAt(next.down())) placeCooldown = BwHuman.placeDelay()
-            return Status.MOVING
+            bridgeDir = dir
+            return speedBridge(dir)
         }
         if (bridging) {
             bridging = false
+            bridgeDir = null
+            Movement.stopBackward()
+            Movement.stopSneaking()
+            Movement.clearLeftRight()
             sprintJumping = RandomUtils.randomDoubleInRange(0.0, 1.0) < BwHuman.sprintJumpChance
         }
 
@@ -204,6 +207,99 @@ object Navigator {
             if (sprintJumping && p.onGround && dist > 5 && straightAhead(4)) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         }
         Movement.startForward()
+        return Status.MOVING
+    }
+
+    // ------------------------------------------------------------------ speed bridging
+
+    private var bridgeDir: EnumFacing? = null
+    private var crouchedAt = 0L
+
+    /** The next path steps still need a bridge in this direction. */
+    private fun stillBridging(f: BlockPos, d: EnumFacing): Boolean {
+        for (k in 0..2) if (!BwWorld.solid(f.down().offset(d, k + 1))) return true
+        return false
+    }
+
+    /**
+     * Speed bridge, like a player: face back the way we came, look down at the edge, hold S. Walk backwards
+     * un-crouched (fast); right at the edge crouch (so we can't fall), place against the side of the block
+     * we're on, un-crouch and keep walking. A block is only placed once the crosshair is on that face.
+     */
+    private fun speedBridge(d: EnumFacing): Status {
+        val p = mc.thePlayer
+        if (BwWorld.blockCount() == 0) {
+            Movement.stopBackward()
+            Movement.startSneaking()
+            return noBlocks()
+        }
+        BwWorld.holdBlocks()
+        val f = BwWorld.feet()
+        // the block we're on (or hanging from): the last solid one under us, going backwards along d
+        var s = f.down()
+        if (!BwWorld.solid(s)) s = s.offset(d.opposite)
+        if (!BwWorld.solid(s)) {
+            // nothing under us at all (falling / knocked off): nothing to do here
+            Movement.stopBackward()
+            return Status.MOVING
+        }
+        while (BwWorld.solid(s.offset(d)) && s.distanceSq(f.down()) < 4.0) s = s.offset(d)
+        val t = s.offset(d) // where the next block goes
+
+        // how far past the edge of s our centre is (positive = over the void)
+        val along = p.posX * d.frontOffsetX + p.posZ * d.frontOffsetZ
+        val edge = (s.x + 0.5) * d.frontOffsetX + (s.z + 0.5) * d.frontOffsetZ + 0.5
+        val over = along - edge
+
+        // face back the way we came, looking down
+        val travelYaw = Math.toDegrees(atan2(d.frontOffsetZ.toDouble(), d.frontOffsetX.toDouble())).toFloat() - 90f
+        val faceYaw = travelYaw + 180f
+        val now = System.currentTimeMillis()
+        val atEdge = over > -0.08
+        if (atEdge) {
+            // aim at the side of the block we're on (the face pointing where we're going)
+            val hit = net.minecraft.util.Vec3(
+                s.x + 0.5 + d.frontOffsetX * 0.5,
+                s.y + 0.55 + RandomUtils.randomDoubleInRange(-0.12, 0.12),
+                s.z + 0.5 + d.frontOffsetZ * 0.5
+            )
+            BwAim.lookAt(hit, 25f)
+        } else {
+            BwAim.turnTo(faceYaw + RandomUtils.randomDoubleInRange(-2.0, 2.0).toFloat(), 77.5f + RandomUtils.randomDoubleInRange(-1.0, 1.0).toFloat(), 25f)
+        }
+
+        // walk backwards; crouch right at the edge (can't fall off), un-crouch once the block is down
+        Movement.stopForward()
+        Movement.stopSprinting()
+        Movement.startBackward()
+        if (!BwWorld.solid(t) && over > 0.02) {
+            if (!Movement.sneaking()) crouchedAt = now
+            Movement.startSneaking()
+        } else if (BwWorld.solid(t) || over < -0.2) {
+            Movement.stopSneaking()
+        }
+
+        // place: only with the crosshair on that face (what the server saw), a tick or two after crouching
+        if (!BwWorld.solid(t) && atEdge && placeCooldown == 0 && now - crouchedAt > RandomUtils.randomIntInRange(15, 60)) {
+            if (BwActions.clickFace(s, d)) {
+                placeCooldown = RandomUtils.randomIntInRange(1, 3)
+                lastProgressAt = now
+            }
+        }
+
+        // stay in the middle of the bridge: strafe back toward the centre line
+        val side = if (d.axis == EnumFacing.Axis.X) p.posZ - (s.z + 0.5) else p.posX - (s.x + 0.5)
+        if (abs(side) > 0.18) {
+            // left of the player (in world terms) given its yaw
+            val yawR = Math.toRadians(p.rotationYaw.toDouble())
+            val leftX = Math.cos(yawR)
+            val leftZ = Math.sin(yawR)
+            val wantX = if (d.axis == EnumFacing.Axis.Z) -side else 0.0
+            val wantZ = if (d.axis == EnumFacing.Axis.X) -side else 0.0
+            if (wantX * leftX + wantZ * leftZ > 0) { Movement.stopRight(); Movement.startLeft() } else { Movement.stopLeft(); Movement.startRight() }
+        } else {
+            Movement.clearLeftRight()
+        }
         return Status.MOVING
     }
 

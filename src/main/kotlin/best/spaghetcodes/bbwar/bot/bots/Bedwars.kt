@@ -199,6 +199,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         for (e in mc.theWorld.playerEntities) {
             if (e === me || e.isInvisible || e.isDead || e.health <= 0f || e.isSpectator) continue
             if (me.isOnSameTeam(e) || sameArmorColor(me, e)) continue
+            // Hypixel's NPCs / hologram players: scrambled names and not in the tab list
+            if (e.name.contains("§") || mc.netHandler?.getPlayerInfo(e.uniqueID) == null) continue
             val d = me.getDistanceSqToEntity(e)
             if (d < bestD) {
                 bestD = d

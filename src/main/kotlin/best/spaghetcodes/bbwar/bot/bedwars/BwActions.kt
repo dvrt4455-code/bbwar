@@ -32,11 +32,10 @@ object BwActions {
             )
             if (BwWorld.eyes().distanceTo(hit) > 4.4) continue
             // somewhere on that face, not its exact centre
-            val off = BwAim.lookAt(BwHuman.sloppy(hit, spot, 1.6), 40f)
-            if (off > 12f) return false // still turning
-            val placed = mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, hit)
-            if (placed) p.swingItem()
-            return placed
+            BwAim.lookAt(BwHuman.sloppy(hit, spot, 1.6), 40f)
+            // place only when the crosshair is ON that face already: the server checks the aim it was sent,
+            // and a block placed while still turning gets removed again (a ghost block)
+            return clickFace(against, side)
         }
         return false
     }
@@ -58,6 +57,21 @@ object BwActions {
         if (p.posY >= base.y + 1.05 && !BwWorld.solid(base)) placeAt(base)
     }
 
+    /**
+     * Right-click the block face under the crosshair, like a real click: only if the crosshair (worked out
+     * from the rotation the server already has) is on this block and this face.
+     */
+    fun clickFace(against: BlockPos, side: EnumFacing): Boolean {
+        val p = mc.thePlayer ?: return false
+        val mo = mc.objectMouseOver ?: return false
+        if (mo.typeOfHit != net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK) return false
+        if (mo.blockPos != against || mo.sideHit != side) return false
+        if (!BwWorld.holdBlocks()) return false
+        val placed = mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, mo.hitVec)
+        if (placed) p.swingItem()
+        return placed
+    }
+
     /** Keep mining this block (call every tick). Returns true once it's gone. */
     fun mine(pos: BlockPos): Boolean {
         val p = mc.thePlayer ?: return true
@@ -69,9 +83,11 @@ object BwActions {
             pos.y + 0.5 + face.frontOffsetY * 0.45,
             pos.z + 0.5 + face.frontOffsetZ * 0.45
         )
-        val off = BwAim.lookAt(BwHuman.sloppy(hit, pos, 1.6), 40f)
-        if (off < 20f) {
-            mc.playerController.onPlayerDamageBlock(pos, face)
+        BwAim.lookAt(BwHuman.sloppy(hit, pos, 1.6), 40f)
+        // hit it where the crosshair is (what the server saw), not where we're still turning to
+        val mo = mc.objectMouseOver
+        if (mo != null && mo.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK && mo.blockPos == pos) {
+            mc.playerController.onPlayerDamageBlock(pos, mo.sideHit)
             p.swingItem()
         }
         return false
