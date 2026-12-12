@@ -114,17 +114,22 @@ object BwActions {
         val p = mc.thePlayer ?: return true
         if (BwWorld.air(pos) && !BwWorld.isBed(pos)) return true
         BwWorld.holdToolFor(BwWorld.block(pos))
+        val bed = BwWorld.isBed(pos)
         val face = faceToward(pos)
+        // a bed is only 9/16 of a block tall: aim low on it (the middle of a full block is above it)
+        val midY = if (bed) 0.28 else 0.5
         val hit = Vec3(
             pos.x + 0.5 + face.frontOffsetX * 0.45,
-            pos.y + 0.5 + face.frontOffsetY * 0.45,
+            pos.y + midY + (if (face == EnumFacing.UP) (if (bed) 0.28 else 0.45) else face.frontOffsetY * 0.45),
             pos.z + 0.5 + face.frontOffsetZ * 0.45
         )
-        BwAim.lookAt(BwHuman.sloppy(hit, pos, 1.6), 40f)
-        // hit it where the crosshair is (what the server saw), not where we're still turning to
+        BwAim.lookAt(if (bed) hit else BwHuman.sloppy(hit, pos, 1.6), 40f)
+        // hit it where the crosshair is (what the server saw), not where we're still turning to. Either half
+        // of a bed will do (breaking one breaks the whole bed)
         val mo = mc.objectMouseOver
-        if (mo != null && mo.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK && mo.blockPos == pos) {
-            mc.playerController.onPlayerDamageBlock(pos, mo.sideHit)
+        if (mo != null && mo.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK &&
+            (mo.blockPos == pos || (bed && BwWorld.isBed(mo.blockPos) && mo.blockPos.distanceSq(pos) <= 1.0))) {
+            mc.playerController.onPlayerDamageBlock(mo.blockPos, mo.sideHit)
             p.swingItem()
         }
         return false
