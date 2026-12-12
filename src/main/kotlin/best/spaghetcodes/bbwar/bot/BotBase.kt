@@ -153,11 +153,15 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
     /** False while the bot must not queue by itself. */
     protected open fun canAutoQueue(): Boolean = true
 
+    /** Queue again if no game has started after this many seconds. */
+    protected open fun noGameRequeueSeconds(): Int = DuckDueller.config?.rqNoGame ?: 30
+
     /** End the game from the bot's side (e.g. eliminated in Bed Wars while the game goes on). */
     protected fun endGameNow() {
         if (!calledGameEnd) {
             calledGameEnd = true
             StateManager.state = StateManager.States.GAME
+            StateManager.gameFull = false // or the next queue would be refused ("game full")
             gameEnd()
         }
     }
@@ -335,7 +339,7 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
 
             if (StateManager.state != StateManager.States.PLAYING) {
                 ticksSinceGameStart++
-                if (ticksSinceGameStart / 20 > (DuckDueller.config?.rqNoGame ?: 30)) {
+                if (ticksSinceGameStart / 20 > noGameRequeueSeconds()) {
                     ticksSinceGameStart = 0
                     joinGame()
                 }

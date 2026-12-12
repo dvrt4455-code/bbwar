@@ -5,8 +5,10 @@ All the duels bots are still included (Sumo, Boxing, Classic, OP, Combo).
 
 ## Bed Wars bot
 
-Select **Bed Wars** as *Current Bot* (it's the default), toggle the bot on, and it queues
-`/play bedwars_four_four`. Every game it:
+Select **Bed Wars** as *Current Bot* (it's the default) and toggle the bot on: it queues
+`/play bedwars_four_four` straight away, and again by itself after every game and after being eliminated
+(*Auto Queue*, on by default). While it waits in a pre-game lobby it doesn't requeue (4v4v4v4 lobbies can
+take a while to fill). Every game it:
 
 1. finds the beds on the map (ours is the one nearest our spawn)
 2. stands on the generator until it has enough iron (36 by default)

@@ -65,6 +65,15 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     override fun canAutoQueue(): Boolean = !inGame
 
+    /**
+     * A 4v4v4v4 lobby can take minutes to fill: while we're waiting in one, don't requeue (that would move us
+     * to another lobby and start the wait over). Not in any lobby: the usual timer.
+     */
+    override fun noGameRequeueSeconds(): Int {
+        val base = DuckDueller.config?.rqNoGame ?: 30
+        return if (StateManager.state == StateManager.States.GAME) maxOf(base, 300) else base
+    }
+
     override fun onGameStart() {
         val p = mc.thePlayer ?: return
         inGame = true
