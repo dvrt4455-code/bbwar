@@ -17,7 +17,14 @@ import best.spaghetcodes.bbwar.bot.bedwars.Shop
 import best.spaghetcodes.bbwar.bot.player.Mouse
 import best.spaghetcodes.bbwar.bot.player.Movement
 import best.spaghetcodes.bbwar.utils.ChatUtils
+import net.minecraft.block.Block
 import net.minecraft.entity.player.EntityPlayer
+import net.minecraft.init.Blocks
+import net.minecraft.network.Packet
+import net.minecraft.network.play.server.S22PacketMultiBlockChange
+import net.minecraft.network.play.server.S23PacketBlockChange
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.item.ItemArmor
 import net.minecraft.util.BlockPos
 import net.minecraft.util.Vec3
@@ -32,6 +39,45 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     override fun getName(): String = "Bed Wars"
 
     override val duelFeatures: Boolean = false // no match throwing / Hubber leaving in Bed Wars
+
+    // ------------------------------------------------------------------ what we may break
+
+    /** Blocks the shop sells (the only kinds players can place, so the only kinds worth trying to break). */
+    private val SHOP_BLOCKS = setOf(
+        Blocks.wool, Blocks.stained_hardened_clay, Blocks.hardened_clay, Blocks.glass, Blocks.stained_glass,
+        Blocks.end_stone, Blocks.planks, Blocks.obsidian, Blocks.ladder
+    )
+
+    /** Spots where a player placed a block during this game (seen as block updates from the server). */
+    private val placed: MutableSet<Long> = Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+
+    override fun onServerPacket(packet: Packet<*>) {
+        if (!inGame) return
+        when (packet) {
+            is S23PacketBlockChange -> notePlaced(packet.blockPosition, packet.blockState?.block)
+            is S22PacketMultiBlockChange -> for (u in packet.changedBlocks) notePlaced(u.pos, u.blockState?.block)
+        }
+    }
+
+    private fun notePlaced(pos: BlockPos?, block: Block?) {
+        if (pos == null) return
+        if (block != null && block in SHOP_BLOCKS) placed.add(pos.toLong()) else placed.remove(pos.toLong())
+    }
+
+    /**
+     * Hypixel only lets you break blocks players placed. We break a block only if it's a shop block AND
+     * we saw it get placed this game (or it's right around an enemy bed: their defence, placed before we
+     * could see it). NEVER anything near our own bed: that's our team's defence.
+     */
+    private fun canBreak(pos: BlockPos): Boolean {
+        val b = BwWorld.block(pos)
+        if (b !in SHOP_BLOCKS) return false
+        val own = ownBed ?: generator
+        if (own != null && own.distanceSq(pos) <= 9.0 * 9.0) return false
+        if (placed.contains(pos.toLong())) return true
+        val bed = targetBed
+        return (bed != null && bed.distanceSq(pos) <= 5.0 * 5.0) || enemyBeds.any { it.distanceSq(pos) <= 5.0 * 5.0 }
+    }
 
     override val queueCommand: String
         get() = when (DuckDueller.config?.bedwarsMode ?: 0) {
@@ -123,6 +169,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         generator = null
         ownBedGone = false
         genSearchStart = 0L
+        placed.clear()
+        Navigator.canBreak = { canBreak(it) }
         fighting = false
         stuckCount = 0
         collectUntilIron = DuckDueller.config?.bedwarsIron ?: 36
@@ -134,6 +182,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     override fun onGameEnd() {
+        if (inGame || step != Step.IDLE) DebugLog.endGame("game over (last step $step)")
         inGame = false
         go(Step.IDLE)
         stopFight()
@@ -437,6 +486,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var blockedSince = 0L
     private var sidestepUntil = 0L
     private var sidestepLeft = false
+    private var shopDirect = false
 
     /**
      * Walk to the item shop the way the reference bot does: look at the shopkeeper and sprint straight at it,
@@ -457,19 +507,21 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (shopTripStart == 0L) {
             shopTripStart = now
             blockedSince = 0L
+            shopDirect = false
             Navigator.stop()
             DebugLog.event("bedwars: walking to the item shop (${"%.1f".format(p.getDistanceToEntity(keeper))} blocks)")
         }
         val dist = p.getDistanceToEntity(keeper)
         // close enough to right-click it (the shop keeps clicking until it opens)
-        if (dist <= 3.2f || (now - shopTripStart > 12000 && dist <= 5f)) {
+        if (dist <= 3.2f || (now - shopTripStart > 15000 && dist <= 5f)) {
             shopTripStart = 0L
+            Navigator.stop()
             Movement.clearAll()
             Shop.start(shoppingList(), keeper)
             go(Step.SHOPPING)
             return
         }
-        if (now - shopTripStart > 12000) {
+        if (now - shopTripStart > 15000) {
             shopTripStart = 0L
             Movement.clearAll()
             DebugLog.event("bedwars: couldn't reach the item shop (${"%.1f".format(dist)} blocks away)")
@@ -477,6 +529,15 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             return
         }
 
+        // a planned path around whatever's in the way; straight at it only if that fails
+        if (!shopDirect) {
+            Navigator.goTo(BlockPos(keeper.posX, keeper.posY, keeper.posZ), 2.6, false)
+            if (Navigator.tick() == Navigator.Status.STUCK) {
+                shopDirect = true
+                DebugLog.event("bedwars: no path to the shop, walking straight at it")
+            }
+            return
+        }
         BwAim.lookAt(Vec3(keeper.posX, keeper.posY + keeper.eyeHeight, keeper.posZ), 25f)
         val f = BwWorld.feet()
         val ahead = f.offset(p.horizontalFacing)
@@ -519,17 +580,20 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private fun shoppingList(): List<Shop.Want> = listOf(
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 64 },
         Shop.Want("Stone Sword", "Melee", 10) { BwWorld.has("swordStone") || BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
+        // most bed defences are wool: shears cut it in a moment (and you keep them after dying)
+        Shop.Want("Shears", "Tools", 20) { BwWorld.has("shears") },
+        // the bridge to the next base is long (~100+ blocks in 4v4v4v4)
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 128 },
+        // for end stone in the defence
         Shop.Want("Pickaxe", "Tools", 10) { BwWorld.has("pickaxe") },
-        // gold: iron armour (permanent) first, then golden apples to eat in fights
-        // the bridge to the next base is long (~100+ blocks in 4v4v4v4): more wool before anything else with iron
-        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 160 },
+        // gold: iron armour (permanent) first, then golden apples to eat in fights, then an iron sword
         Shop.Want("Iron Armor", "Armor", 0, 12) { wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Golden Apple", "Utility", 0, 3) { BwWorld.count("appleGold") >= 2 },
         Shop.Want("Iron Sword", "Melee", 0, 7) { BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
-        Shop.Want("Shears", "Tools", 20) { BwWorld.has("shears") },
+        // later, with iron to spare: an axe for wood defences, chainmail, more blocks
         Shop.Want("Axe", "Tools", 10) { BwWorld.has("hatchet") },
         Shop.Want("Chainmail", "Armor", 24) { wearing("bootsChain") || wearing("bootsIron") || wearing("bootsDiamond") },
-        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 128 }
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 192 }
     )
 
     private fun wearing(kind: String): Boolean {
@@ -632,6 +696,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // dig through whatever covers it (wool, wood, end stone...), then the bed itself
         val obstacle = BwActions.firstObstacle(bed)
         val mineAt = if (obstacle != null && !BwWorld.isBed(obstacle)) obstacle else (obstacle ?: bed)
+        if (!BwWorld.isBed(mineAt) && !canBreak(mineAt)) {
+            // part of the map (or not theirs): don't hit it, come at the bed from another side
+            DebugLog.event("bedwars: ${BwWorld.block(mineAt).localizedName} at $mineAt can't be broken, trying another side")
+            nextSide(bed)
+            return
+        }
         if (mineAt != obstaclePos) {
             obstaclePos = mineAt
             obstacleSince = now

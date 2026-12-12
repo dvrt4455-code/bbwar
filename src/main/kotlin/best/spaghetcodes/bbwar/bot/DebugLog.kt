@@ -62,7 +62,10 @@ object DebugLog {
 
     fun event(msg: String) {
         if (file == null || !on()) return
-        synchronized(lock) { buf.append(stamp()).append("  >> ").append(msg).append('\n') }
+        synchronized(lock) {
+            buf.append(stamp()).append("  >> ").append(msg).append('\n')
+            if (System.currentTimeMillis() - lastFlush > 1000) flushLocked()
+        }
     }
 
     /** something that may look bot-like */

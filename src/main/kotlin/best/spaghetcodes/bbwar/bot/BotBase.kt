@@ -189,8 +189,12 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
      * Base Methods
      ********/
 
+    /** Every packet from the server while toggled (network thread!), for bots that track the world. */
+    protected open fun onServerPacket(packet: Packet<*>) {}
+
     fun onPacket(packet: Packet<*>) {
         if (toggled) {
+            onServerPacket(packet)
             when (packet) {
                 is S19PacketEntityStatus -> { // use the status packet for attack events
                     if (packet.opCode.toInt() == 2) { // damage
