@@ -180,15 +180,31 @@ object Navigator {
         val cur0 = path[idx]
         val gap = abs(next.x - cur0.x) + abs(next.z - cur0.z)
         if (gap > 1) {
-            val yaw = Math.toDegrees(atan2(next.z + 0.5 - p.posZ, next.x + 0.5 - p.posX)).toFloat() - 90f
+            // face straight across first (standing on our block), get sprint speed, jump right at the edge
+            val yaw = dir.horizontalIndex * 90f
             BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
             Movement.stopSneaking()
-            Movement.startSprinting()
             Movement.clearLeftRight()
-            Movement.startForward()
             val along = p.posX * dir.frontOffsetX + p.posZ * dir.frontOffsetZ
             val edge = (cur0.x + 0.5) * dir.frontOffsetX + (cur0.z + 0.5) * dir.frontOffsetZ + 0.5
-            if (p.onGround && along > edge - 0.3) {
+            val speed = sqrt(p.motionX * p.motionX + p.motionZ * p.motionZ)
+            val yawErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
+            if (!p.onGround) return Status.MOVING // in the air: keep W and sprint as they are
+            if (yawErr > 12f) {
+                Movement.stopForward(); Movement.stopBackward(); Movement.stopSprinting()
+                return Status.MOVING
+            }
+            // too slow to make a 2-gap and already at the edge: back up a step for a run-up
+            if (gap >= 3 && speed < 0.2 && along > edge - 1.0) runUp = true
+            if (runUp) {
+                Movement.stopForward(); Movement.stopSprinting(); Movement.startBackward()
+                if (along < edge - 1.3 || !BwWorld.solid(BwWorld.feet().down().offset(dir.opposite))) runUp = false
+                return Status.MOVING
+            }
+            Movement.stopBackward()
+            Movement.startSprinting()
+            Movement.startForward()
+            if (along > edge - 0.25) {
                 Movement.singleJump(RandomUtils.randomIntInRange(90, 140))
                 DebugLog.event("bedwars nav: jumping a ${gap - 1}-block gap")
             }
@@ -315,6 +331,7 @@ object Navigator {
     private var placedCount = 0
 
     private var pillarLogAt = 0L
+    private var runUp = false
 
     /** Until then, routes don't drop more than 2 blocks (we just built up on purpose: stay up there). */
     var noBigDropsUntil = 0L
@@ -669,18 +686,26 @@ object Navigator {
                         if (!passable(dn)) break
                         if (standable(dn)) { to = dn; cost = if (k <= 3) 1.0 + k * 0.6 else 2.0 + k; break }
                     }
-                    // a 1-2 block gap with ground after it: sprint-jump it (no blocks used)
+                    // a 1-2 block gap with ground after it: sprint-jump it, even over the void (no blocks used).
+                    // Over the void a 2-gap needs a run-up block behind us to get sprint speed.
                     if (to == null && passable(cur.pos.up(2))) {
+                        val runUp = standable(cur.pos.offset(d.opposite))
                         for (g in 1..2) {
                             var clear = true
+                            var overVoid = false
                             for (k in 1..g) {
                                 val m = cur.pos.offset(d, k)
-                                if (!passable(m) || !passable(m.up()) || !passable(m.up(2)) || !safeBelow(m)) { clear = false; break }
+                                if (!passable(m) || !passable(m.up()) || !passable(m.up(2))) { clear = false; break }
+                                if (!safeBelow(m)) overVoid = true
                             }
                             if (!clear) break
+                            if (overVoid && g == 2 && !runUp) break
+                            val risk = if (overVoid) 1.2 else 0.0
                             val land = cur.pos.offset(d, g + 1)
-                            if (standable(land) && passable(land.up(2))) { to = land; cost = 1.6 + g; break }
-                            if (standable(land.down()) && passable(land.up())) { to = land.down(); cost = 1.8 + g; break }
+                            if (standable(land) && passable(land.up(2))) { to = land; cost = 1.6 + g + risk; break }
+                            // landing a block lower is fine; a block higher only over a 1-gap
+                            if (standable(land.down()) && passable(land.up())) { to = land.down(); cost = 1.8 + g + risk; break }
+                            if (g == 1 && standable(land.up()) && passable(land.up(3)) && !overVoid) { to = land.up(); cost = 2.6; break }
                         }
                     }
                     // nothing below: bridge across at this level

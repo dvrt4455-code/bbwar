@@ -1407,9 +1407,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val toward = if (alongX) (if (e.posX > p.posX) EnumFacing.EAST else EnumFacing.WEST)
                      else (if (e.posZ > p.posZ) EnumFacing.SOUTH else EnumFacing.NORTH)
         val groundAhead = BwWorld.solid(f.down().offset(toward))
+        if (p.onGround && p.hurtTime == 9 && RandomUtils.randomIntInRange(0, 99) < 60) Movement.singleJump(RandomUtils.randomIntInRange(80, 120)) // jump reset
         if (!groundAhead) {
-            // the bridge ends in front of us (they're past a gap / we're at the tip): don't walk off, let them come
+            // the bridge ends in front of us: hold the tip and hit them as they land (in the air they fly far)
             Movement.stopForward()
+            if (dist <= 3.4f) Mouse.startLeftAC()
             return
         }
         Movement.startSprinting()
