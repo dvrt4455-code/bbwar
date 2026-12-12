@@ -292,7 +292,7 @@ class Config : Vigilant(File(DuckDueller.configLocation), sortingBehavior = Conf
         min = 8,
         max = 96
     )
-    var bedwarsIron = 36
+    var bedwarsIron = 64
 
     @Property(
         type = PropertyType.SLIDER,

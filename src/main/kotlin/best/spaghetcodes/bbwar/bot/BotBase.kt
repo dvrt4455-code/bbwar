@@ -147,6 +147,9 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
     protected open fun isGameStartMessage(text: String): Boolean = false
     protected open fun isGameEndMessage(text: String): Boolean = false
 
+    /** Duels-only extras (match throwing, Hubber leaving mid-game). Bed Wars turns them off. */
+    protected open val duelFeatures: Boolean = true
+
     /** Every chat line while toggled (formatting removed), for bots that react to game messages. */
     protected open fun onChatMessage(text: String) {}
 
@@ -329,7 +332,7 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
     fun onClientTick(ev: ClientTickEvent) {
         registerPacketListener()
         if (toggled) {
-            if (StateManager.state == StateManager.States.PLAYING && opponent != null) {
+            if (duelFeatures && StateManager.state == StateManager.States.PLAYING && opponent != null) {
                 best.spaghetcodes.bbwar.bot.features.ThrowMatch.tick(opponent!!, if (this is best.spaghetcodes.bbwar.bot.bots.Boxing) hitsLanded else -1)
             }
             onTick()
@@ -341,7 +344,8 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
             }
 
             if (StateManager.state != StateManager.States.PLAYING) {
-                ticksSinceGameStart++
+                // the tick event fires twice per game tick: count once
+                if (ev.phase == net.minecraftforge.fml.common.gameevent.TickEvent.Phase.END) ticksSinceGameStart++
                 if (ticksSinceGameStart / 20 > noGameRequeueSeconds()) {
                     ticksSinceGameStart = 0
                     joinGame()
@@ -535,7 +539,7 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
             best.spaghetcodes.bbwar.bot.features.ThrowMatch.reset()
             hitsLanded = 0
             matchNumber++
-            if (DuckDueller.config?.hubber == true) {
+            if (duelFeatures && DuckDueller.config?.hubber == true) {
                 val thisMatch = matchNumber
                 val delayMs = 1000 * (DuckDueller.config?.hubberDelay ?: 20).coerceIn(1, 60)
                 TimeUtils.setTimeout(fun () { hubberLeave(thisMatch) }, delayMs)

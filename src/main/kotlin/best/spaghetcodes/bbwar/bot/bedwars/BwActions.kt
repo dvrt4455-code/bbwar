@@ -4,6 +4,7 @@ import best.spaghetcodes.bbwar.DuckDueller
 import net.minecraft.util.BlockPos
 import net.minecraft.util.EnumFacing
 import net.minecraft.util.Vec3
+import best.spaghetcodes.bbwar.utils.RandomUtils
 import kotlin.math.abs
 
 /** Placing and breaking blocks, looking at what we place / break like a player would. */
@@ -38,6 +39,23 @@ object BwActions {
             return placed
         }
         return false
+    }
+
+    private var pillarBase: BlockPos? = null
+
+    /** Tower straight up one block at a time (jump, place under our feet). Call every tick. */
+    fun pillarUp() {
+        val p = mc.thePlayer ?: return
+        if (!BwWorld.holdBlocks()) return
+        if (p.onGround) {
+            pillarBase = BwWorld.feet()
+            BwAim.turnTo(p.rotationYaw, 88f, 40f)
+            best.spaghetcodes.bbwar.bot.player.Movement.singleJump(RandomUtils.randomIntInRange(90, 140))
+            return
+        }
+        val base = pillarBase ?: return
+        BwAim.turnTo(p.rotationYaw, 88f, 40f)
+        if (p.posY >= base.y + 1.05 && !BwWorld.solid(base)) placeAt(base)
     }
 
     /** Keep mining this block (call every tick). Returns true once it's gone. */

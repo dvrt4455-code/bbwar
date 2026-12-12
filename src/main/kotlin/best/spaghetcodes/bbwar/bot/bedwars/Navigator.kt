@@ -40,6 +40,7 @@ object Navigator {
             bestDist = Double.MAX_VALUE
             lastProgressAt = System.currentTimeMillis()
         }
+        if (target != t) lastDir = null
         target = t
         arrive = arriveWithin
         bridge = allowBridge
@@ -85,7 +86,7 @@ object Navigator {
         }
 
         val f = BwWorld.feet()
-        val dir = BwWorld.stepToward(f, t.x, t.z) ?: return Status.ARRIVED
+        val dir = pickDirection(f, t) ?: return Status.ARRIVED
         val c = f.offset(dir)
         val g = f.down()
         val cg = c.down()
@@ -160,8 +161,9 @@ object Navigator {
         }
 
         // ---- plain walking; sneak when the ground beside the next block is missing (on a bridge / near an edge)
-        face(c, BwHuman.walkPitch())
         val edgy = SIDES.any { !BwWorld.solid(cg.offset(it)) }
+        // on a bridge keep looking down at the blocks (no flicking up and down between every placed block)
+        face(c, if (edgy && bridge) RandomUtils.randomDoubleInRange(74.0, 79.0).toFloat() else BwHuman.walkPitch())
         if (edgy) {
             Movement.stopSprinting()
             Movement.startSneaking()
@@ -173,6 +175,28 @@ object Navigator {
         }
         Movement.startForward()
         return Status.MOVING
+    }
+
+    private var lastDir: EnumFacing? = null
+
+    /**
+     * Which way to step. Keeps going the same way while that still gets us closer, and only turns once the
+     * other axis is clearly further: a diagonal trip becomes a few long straight runs instead of a zig-zag
+     * (a zig-zag bridge turns 90 degrees every block, which is slow and looks botted).
+     */
+    private fun pickDirection(f: BlockPos, t: BlockPos): EnumFacing? {
+        val dx = t.x - f.x
+        val dz = t.z - f.z
+        if (dx == 0 && dz == 0) return null
+        val last = lastDir
+        if (last != null) {
+            val along = if (last.axis == EnumFacing.Axis.X) dx * last.frontOffsetX else dz * last.frontOffsetZ
+            val other = if (last.axis == EnumFacing.Axis.X) Math.abs(dz) else Math.abs(dx)
+            if (along > 0 && other <= along + 8) return last
+        }
+        val d = BwWorld.stepToward(f, t.x, t.z)
+        lastDir = d
+        return d
     }
 
     /** The next n blocks in this direction have ground under them and room to pass. */

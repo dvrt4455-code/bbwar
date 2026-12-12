@@ -31,6 +31,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     override fun getName(): String = "Bed Wars"
 
+    override val duelFeatures: Boolean = false // no match throwing / Hubber leaving in Bed Wars
+
     override val queueCommand: String
         get() = when (DuckDueller.config?.bedwarsMode ?: 0) {
             0 -> "/play bedwars_eight_one"
@@ -49,6 +51,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var scan: BwWorld.BedScan? = null
     private var ownBed: BlockPos? = null
     private val enemyBeds = ArrayList<BlockPos>()
+    private val enemyBases = ArrayList<BlockPos>() // where each enemy base is (kept after its bed is gone)
+    private var huntBase = 0
     private var targetBed: BlockPos? = null
     private var generator: BlockPos? = null
 
@@ -112,6 +116,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         scan = BwWorld.BedScan(spawn!!, 140, 20) // 4v4v4v4 maps: the bases are far apart
         ownBed = null
         enemyBeds.clear()
+        enemyBases.clear()
+        huntBase = 0
+        repositionTo = null
         targetBed = null
         generator = null
         ownBedGone = false
@@ -253,9 +260,10 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val seen = BwWorld.distinctBeds(scan?.beds ?: emptyList()).sortedBy { it.distanceSq(s) }
         ownBed = seen.firstOrNull()
         enemyBeds.clear()
-        val own = ownBed
-        val others = seen.drop(1).toMutableList()
-        if (own != null && (own.x * own.x + own.z * own.z) > 20 * 20) {
+        // didn't see our bed (not loaded yet?): our spawn is next to it, close enough to work from
+        val own = ownBed ?: generator ?: s
+        val others = (if (ownBed != null) seen.drop(1) else seen).toMutableList()
+        if ((own.x * own.x + own.z * own.z) > 20 * 20) {
             val turns = listOf(
                 BlockPos(-own.z, own.y, own.x),
                 BlockPos(-own.x, own.y, -own.z),
@@ -270,7 +278,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             }
         }
         enemyBeds.addAll(others) // anything else we saw (an odd map layout)
-        ChatUtils.info("Bed Wars: our bed at ${own?.x}, ${own?.z}; ${enemyBeds.size} enemy beds to rush")
+        enemyBases.addAll(enemyBeds)
+        ChatUtils.info("Bed Wars: our bed at ${own.x}, ${own.z}; ${enemyBeds.size} enemy beds to rush")
         DebugLog.event("bedwars: own bed $own, enemy beds $enemyBeds (seen ${seen.size})")
     }
 
@@ -458,10 +467,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * to reach a base, a sword, a pickaxe for end stone; then shears / an axe and more wool if there's iron left.
      */
     private fun shoppingList(): List<Shop.Want> = listOf(
-        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 96 },
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 64 },
         Shop.Want("Stone Sword", "Melee", 10) { BwWorld.has("swordStone") || BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
         Shop.Want("Pickaxe", "Tools", 10) { BwWorld.has("pickaxe") },
         // gold: iron armour (permanent) first, then golden apples to eat in fights
+        // the bridge to the next base is long (~100+ blocks in 4v4v4v4): more wool before anything else with iron
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 160 },
         Shop.Want("Iron Armor", "Armor", 0, 12) { wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Golden Apple", "Utility", 0, 3) { BwWorld.count("appleGold") >= 2 },
         Shop.Want("Iron Sword", "Melee", 0, 7) { BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
@@ -521,29 +532,95 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
     }
 
+    private var repositionTo: BlockPos? = null
+    private var sideIndex = 0
+    private var obstaclePos: BlockPos? = null
+    private var obstacleSince = 0L
+
     private fun breakBed() {
         val bed = targetBed ?: run { go(nextTarget()); return }
+        val p = mc.thePlayer
+        val now = System.currentTimeMillis()
         if (!BwWorld.isBed(bed)) {
             ChatUtils.info("Bed Wars: bed broken!")
             DebugLog.event("bedwars: broke the bed at $bed")
             Movement.clearAll()
+            repositionTo = null
             go(nextTarget())
+            return
+        }
+        // moving to another side of the bed (this side was blocked by something we can't break)
+        val r = repositionTo
+        if (r != null) {
+            Navigator.goTo(r, 0.8, true)
+            val st = Navigator.tick()
+            if (st != Navigator.Status.MOVING) {
+                repositionTo = null
+                obstaclePos = null
+                if (st == Navigator.Status.NO_BLOCKS) go(Step.HOME)
+            }
             return
         }
         if (Navigator.distTo(bed) > 4.0) {
             go(Step.TO_BED)
             return
         }
+        // the bed is above us: tower up next to it
+        if (bed.y > BwWorld.feet().y + 1 && BwWorld.blockCount() > 0) {
+            Movement.clearAll()
+            BwActions.pillarUp()
+            return
+        }
+        // out of reach (too high / low / far): step closer first
+        val eyeDist = BwWorld.eyes().distanceTo(BwWorld.center(bed))
+        if (eyeDist > 4.4) {
+            Navigator.goTo(bed, 1.2, true)
+            if (Navigator.tick() == Navigator.Status.STUCK) nextSide(bed)
+            return
+        }
+        Navigator.stop()
         // dig through whatever covers it (wool, wood, end stone...), then the bed itself
         val obstacle = BwActions.firstObstacle(bed)
-        BwActions.mine(if (obstacle != null && !BwWorld.isBed(obstacle)) obstacle else (obstacle ?: bed))
+        val mineAt = if (obstacle != null && !BwWorld.isBed(obstacle)) obstacle else (obstacle ?: bed)
+        if (mineAt != obstaclePos) {
+            obstaclePos = mineAt
+            obstacleSince = now
+        }
+        // something that won't break (part of the map): come at the bed from another side
+        val limit = if (BwWorld.block(mineAt) == net.minecraft.init.Blocks.obsidian) 12000 else 5000
+        if (now - obstacleSince > limit) {
+            DebugLog.event("bedwars: can't get through ${BwWorld.block(mineAt).localizedName} at $mineAt, trying another side")
+            nextSide(bed)
+            return
+        }
+        BwActions.mine(mineAt)
+    }
+
+    /** Go round to the next side of the bed (north, east, south, west, then on top). */
+    private fun nextSide(bed: BlockPos) {
+        val sides = listOf(bed.north(2), bed.east(2), bed.south(2), bed.west(2), bed.up(2))
+        sideIndex = (sideIndex + 1) % sides.size
+        repositionTo = sides[sideIndex]
+        obstaclePos = null
+        Movement.clearAll()
     }
 
     private fun hunt() {
         val enemy = opponent()
         if (enemy == null) {
-            Navigator.stop()
-            return // nobody around: wait (the fight check picks them up)
+            // nobody in sight: walk over to the enemy bases one after another (that's where they are)
+            if (enemyBases.isEmpty()) {
+                Navigator.stop()
+                return
+            }
+            val base = enemyBases[huntBase % enemyBases.size]
+            Navigator.goTo(base, 4.0, true)
+            when (Navigator.tick()) {
+                Navigator.Status.ARRIVED, Navigator.Status.STUCK -> huntBase++
+                Navigator.Status.NO_BLOCKS -> go(Step.HOME)
+                else -> {}
+            }
+            return
         }
         Navigator.goTo(BlockPos(enemy.posX, enemy.posY, enemy.posZ), 3.0, true)
         if (Navigator.tick() == Navigator.Status.NO_BLOCKS) go(Step.HOME)

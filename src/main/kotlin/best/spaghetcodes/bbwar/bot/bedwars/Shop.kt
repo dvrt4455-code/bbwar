@@ -109,8 +109,13 @@ object Shop {
         var itemSlot = -1
         var categorySlot = -1
         if (lastCategory == null) {
-            val known = QUICK_BUY.entries.firstOrNull { want.name.contains(it.key, ignoreCase = true) || it.key.contains(want.name, ignoreCase = true) }?.value
-            if (known != null && known < shopSlots && container.inventorySlots[known].stack != null) itemSlot = known
+            val entry = QUICK_BUY.entries.firstOrNull { want.name.contains(it.key, ignoreCase = true) || it.key.contains(want.name, ignoreCase = true) }
+            val known = entry?.value
+            if (known != null && known < shopSlots) {
+                val st = container.inventorySlots[known].stack
+                // the layout can be changed in-game: check the slot still holds that item
+                if (st != null && ChatUtils.removeFormatting(st.displayName).contains(entry.key.split(" ").last(), ignoreCase = true)) itemSlot = known
+            }
         }
         if (itemSlot < 0) for (i in 0 until shopSlots) {
             val stack = container.inventorySlots[i].stack ?: continue
