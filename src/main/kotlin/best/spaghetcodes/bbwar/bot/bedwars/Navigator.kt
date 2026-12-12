@@ -195,17 +195,12 @@ object Navigator {
         }
 
         // ---- walking (or dropping down a ledge)
-        val dropping = next.y < f.y
-        val edgy = !dropping && DIRS.any { !BwWorld.solid(next.down().offset(it)) }
-        face(next, if (edgy && bridge) RandomUtils.randomDoubleInRange(74.0, 79.0).toFloat() else BwHuman.walkPitch())
-        if (edgy) {
-            Movement.stopSprinting()
-            Movement.startSneaking()
-        } else {
-            Movement.stopSneaking()
-            Movement.startSprinting()
-            if (sprintJumping && p.onGround && dist > 5 && straightAhead(4)) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
-        }
+        // just run (also along 1-wide bridges: crouch-walking there is slow and looks odd)
+        faceAhead(BwHuman.walkPitch())
+        Movement.stopSneaking()
+        Movement.startSprinting()
+        val narrow = DIRS.any { !BwWorld.solid(next.down().offset(it)) }
+        if (sprintJumping && !narrow && p.onGround && dist > 5 && straightAhead(4)) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         Movement.startForward()
         return Status.MOVING
     }
@@ -214,6 +209,11 @@ object Navigator {
 
     private var bridgeDir: EnumFacing? = null
     private var crouchedAt = 0L
+    private var lastPlaceAt = 0L
+    private var lastBridgeDir: EnumFacing? = null
+    private var bridgeYawOff = 0f
+    private var bridgePitch = 82f
+    private var pitchFix = 0f
 
     /** The next path steps still need a bridge in this direction. */
     private fun stillBridging(f: BlockPos, d: EnumFacing): Boolean {
@@ -251,45 +251,45 @@ object Navigator {
         val edge = (s.x + 0.5) * d.frontOffsetX + (s.z + 0.5) * d.frontOffsetZ + 0.5
         val over = along - edge
 
-        // face back the way we came, looking down
-        val travelYaw = Math.toDegrees(atan2(d.frontOffsetZ.toDouble(), d.frontOffsetX.toDouble())).toFloat() - 90f
-        val faceYaw = travelYaw + 180f
+        // one steady angle for the whole bridge, like a player: facing straight back, ~82 degrees down.
+        // Hanging over the edge (crouched) that angle puts the crosshair on the side of the block we're on.
         val now = System.currentTimeMillis()
-        val atEdge = over > -0.08
-        if (atEdge) {
-            // aim at the side of the block we're on (the face pointing where we're going)
-            val hit = net.minecraft.util.Vec3(
-                s.x + 0.5 + d.frontOffsetX * 0.5,
-                s.y + 0.55 + RandomUtils.randomDoubleInRange(-0.12, 0.12),
-                s.z + 0.5 + d.frontOffsetZ * 0.5
-            )
-            BwAim.lookAt(hit, 25f)
-        } else {
-            BwAim.turnTo(faceYaw + RandomUtils.randomDoubleInRange(-2.0, 2.0).toFloat(), 77.5f + RandomUtils.randomDoubleInRange(-1.0, 1.0).toFloat(), 25f)
+        if (d != lastBridgeDir) {
+            lastBridgeDir = d
+            bridgeYawOff = RandomUtils.randomDoubleInRange(-1.2, 1.2).toFloat()
+            bridgePitch = RandomUtils.randomDoubleInRange(81.4, 82.4).toFloat()
+            pitchFix = 0f
         }
+        val travelYaw = Math.toDegrees(atan2(d.frontOffsetZ.toDouble(), d.frontOffsetX.toDouble())).toFloat() - 90f
+        BwAim.turnTo(travelYaw + 180f + bridgeYawOff, bridgePitch + pitchFix, 18f)
 
-        // walk backwards; crouch right at the edge (can't fall off), un-crouch once the block is down
+        // walk backwards; crouch once past the edge (can't fall), un-crouch as soon as the block is down
         Movement.stopForward()
         Movement.stopSprinting()
         Movement.startBackward()
-        if (!BwWorld.solid(t) && over > 0.02) {
+        if (!BwWorld.solid(t) && over > 0.0) {
             if (!Movement.sneaking()) crouchedAt = now
             Movement.startSneaking()
-        } else if (BwWorld.solid(t) || over < -0.2) {
+        } else if (BwWorld.solid(t)) {
             Movement.stopSneaking()
         }
 
-        // place: only with the crosshair on that face (what the server saw), a tick or two after crouching
-        if (!BwWorld.solid(t) && atEdge && placeCooldown == 0 && now - crouchedAt > RandomUtils.randomIntInRange(15, 60)) {
+        // place when the crosshair is on that face (what the server saw)
+        if (!BwWorld.solid(t) && placeCooldown == 0) {
             if (BwActions.clickFace(s, d)) {
-                placeCooldown = RandomUtils.randomIntInRange(1, 3)
+                placeCooldown = RandomUtils.randomIntInRange(1, 2)
                 lastProgressAt = now
+                lastPlaceAt = now
+            } else if (Movement.sneaking() && over > 0.2 && now - crouchedAt > 500 && now - lastPlaceAt > 500) {
+                // hanging at the edge but the crosshair isn't on the face: nudge the angle a little
+                pitchFix = if (pitchFix >= 3f) -2f else pitchFix + 0.6f
+                crouchedAt = now
             }
         }
 
         // stay in the middle of the bridge: strafe back toward the centre line
         val side = if (d.axis == EnumFacing.Axis.X) p.posZ - (s.z + 0.5) else p.posX - (s.x + 0.5)
-        if (abs(side) > 0.18) {
+        if (abs(side) > 0.25) {
             // left of the player (in world terms) given its yaw
             val yawR = Math.toRadians(p.rotationYaw.toDouble())
             val leftX = Math.cos(yawR)
@@ -321,6 +321,23 @@ object Navigator {
             if (c.x - pr.x != dx || c.z - pr.z != dz || c.y != a.y || !BwWorld.solid(c.down())) return false
         }
         return true
+    }
+
+    /**
+     * Look along the path: at the centre of the last of the next few steps that go the same way, so the
+     * camera stays steady on a straight stretch and the walk stays on the middle of a narrow bridge.
+     */
+    private fun faceAhead(pitch: Float) {
+        val p = mc.thePlayer
+        if (idx + 1 >= path.size) return
+        val first = path[idx + 1]
+        val dx = first.x - path[idx].x
+        val dz = first.z - path[idx].z
+        var k = idx + 1
+        while (k + 1 < path.size && k < idx + 5 && path[k + 1].x - path[k].x == dx && path[k + 1].z - path[k].z == dz) k++
+        val c = path[k]
+        val yaw = Math.toDegrees(atan2(c.z + 0.5 - p.posZ, c.x + 0.5 - p.posX)).toFloat() - 90f
+        BwAim.turnTo(yaw, pitch, 20f)
     }
 
     /** Turn toward (roughly) the middle of a block, looking ahead/down by the given pitch. */
