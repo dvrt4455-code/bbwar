@@ -107,12 +107,11 @@ object Navigator {
         }
 
         val f = BwWorld.feet()
-        // in the middle of a speed bridge (maybe hanging over the edge): keep going
-        if (bridging && bridge) {
+        // hanging past the edge mid-bridge (our feet are over the next, not yet placed, block): finish placing
+        // it, whatever the path-tracking thinks
+        if (bridging && bridge && p.onGround && !BwWorld.solid(f.down())) {
             val d = bridgeDir
-            if (d != null && !BwWorld.solid(f.down().offset(d)) || (!BwWorld.solid(f.down()) && p.onGround)) {
-                if (d != null && stillBridging(f, d)) return speedBridge(d)
-            }
+            if (d != null && BwWorld.solid(f.down().offset(d.opposite))) return speedBridge(d)
         }
 
         if (path.isEmpty() || idx >= path.size - 1 || (now - plannedAt > 5000 && !bridging)) {
@@ -541,11 +540,11 @@ object Navigator {
                 } else if (standable(n.up()) && passable(cur.pos.up(2))) {
                     to = n.up(); cost = 1.6 // step up (jump)
                 } else if (passable(n) && passable(n.up())) {
-                    // drop down a small ledge?
-                    for (k in 1..3) {
+                    // drop down onto lower ground? (up to 6 blocks: a little fall damage beats a long bridge)
+                    for (k in 1..6) {
                         val dn = n.down(k)
                         if (!passable(dn)) break
-                        if (standable(dn)) { to = dn; cost = 1.0 + k * 0.6; break }
+                        if (standable(dn)) { to = dn; cost = if (k <= 3) 1.0 + k * 0.6 else 2.0 + k; break }
                     }
                     // a 1-2 block gap with ground after it: sprint-jump it (no blocks used)
                     if (to == null && passable(cur.pos.up(2))) {
@@ -562,7 +561,7 @@ object Navigator {
                         }
                     }
                     // nothing below: bridge across at this level
-                    if (to == null && bridge && cur.pos.y == start.y) {
+                    if (to == null && bridge) {
                         to = n; cost = 4.0; bridged = true
                     }
                 } else if (BwWorld.solid(n.down())) {
