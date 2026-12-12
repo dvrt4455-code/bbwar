@@ -92,7 +92,7 @@ object DebugLog {
         line.append(" keys=")
             .append(k(gs.keyBindForward.isKeyDown, "W")).append(k(gs.keyBindBack.isKeyDown, "S"))
             .append(k(gs.keyBindLeft.isKeyDown, "A")).append(k(gs.keyBindRight.isKeyDown, "D"))
-            .append(k(gs.keyBindJump.isKeyDown, "J")).append(k(me.isSprinting, "s"))
+            .append(k(gs.keyBindJump.isKeyDown, "J")).append(k(me.isSprinting, "s")).append(k(gs.keyBindSneak.isKeyDown, "C"))
         line.append(" flags=").append(k(Mouse.isUsingProjectile(), "P")).append(k(Mouse.rodAiming, "A")).append(k(Mouse.rClickDown, "R"))
         line.append(" rot=").append(String.format("%+.1f/%+.1f", dyaw, dpitch))
         line.append(" pitch=").append(String.format("%.1f", me.rotationPitch))

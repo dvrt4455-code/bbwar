@@ -17,6 +17,7 @@ import best.spaghetcodes.bbwar.bot.bedwars.Shop
 import best.spaghetcodes.bbwar.bot.player.Mouse
 import best.spaghetcodes.bbwar.bot.player.Movement
 import best.spaghetcodes.bbwar.utils.ChatUtils
+import kotlin.math.abs
 import net.minecraft.block.Block
 import net.minecraft.entity.player.EntityPlayer
 import net.minecraft.init.Blocks
@@ -582,10 +583,10 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private fun shoppingList(): List<Shop.Want> = listOf(
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 64 },
         Shop.Want("Stone Sword", "Melee", 10) { BwWorld.has("swordStone") || BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
+        // the bridge to the next base is long (~100+ blocks in 4v4v4v4): blocks before anything else
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 128 },
         // most bed defences are wool: shears cut it in a moment (and you keep them after dying)
         Shop.Want("Shears", "Tools", 20) { BwWorld.has("shears") },
-        // the bridge to the next base is long (~100+ blocks in 4v4v4v4)
-        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 128 },
         // for end stone in the defence
         Shop.Want("Pickaxe", "Tools", 10) { BwWorld.has("pickaxe") },
         // gold: iron armour (permanent) first, then golden apples to eat in fights, then an iron sword
@@ -603,8 +604,24 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         return boots.unlocalizedName.contains(kind)
     }
 
+    private var moreBlocksTrips = 0
+
+    /**
+     * Don't set off on a long bridge with a handful of blocks (it runs out halfway and stands in the void):
+     * with fewer than ~96 blocks, collect a bit more iron and buy more wool first (at most twice in a row).
+     */
     private fun afterShopping() {
-        DebugLog.event("bedwars: shopping done (${BwWorld.blockCount()} blocks)")
+        val blocks = BwWorld.blockCount()
+        DebugLog.event("bedwars: shopping done ($blocks blocks)")
+        if (blocks < 96 && moreBlocksTrips < 2) {
+            moreBlocksTrips++
+            val needIron = ((96 - blocks + 15) / 16) * 4
+            collectUntilIron = BwWorld.count("ingotIron") + needIron
+            DebugLog.event("bedwars: only $blocks blocks, collecting $needIron more iron for wool first")
+            go(Step.COLLECT)
+            return
+        }
+        moreBlocksTrips = 0
         go(nextTarget())
     }
 
@@ -744,8 +761,35 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             }
             return
         }
+        // close and on the same flat ground: just run at them (the fight takes over at ~6 blocks)
+        val p = mc.thePlayer
+        val dist = p.getDistanceToEntity(enemy)
+        if (dist < 16f && enemy.onGround && abs(enemy.posY - p.posY) < 1.5 && groundBetween(enemy)) {
+            Navigator.stop()
+            BwAim.lookAt(Vec3(enemy.posX, enemy.posY + enemy.eyeHeight * 0.9, enemy.posZ), 20f)
+            Movement.stopSneaking()
+            Movement.startSprinting()
+            Movement.startForward()
+            return
+        }
         Navigator.goTo(BlockPos(enemy.posX, enemy.posY, enemy.posZ), 3.0, true)
         if (Navigator.tick() == Navigator.Status.NO_BLOCKS) go(Step.HOME)
+    }
+
+    /** Solid ground all along the straight line to them, and nothing in the way (safe to just run). */
+    private fun groundBetween(e: EntityPlayer): Boolean {
+        val p = mc.thePlayer
+        val dx = e.posX - p.posX
+        val dz = e.posZ - p.posZ
+        val n = (Math.sqrt(dx * dx + dz * dz) * 2).toInt().coerceAtLeast(1)
+        for (i in 1..n) {
+            val x = p.posX + dx * i / n
+            val z = p.posZ + dz * i / n
+            val b = BlockPos(x, p.posY - 0.5, z)
+            if (!BwWorld.solid(b)) return false
+            if (BwWorld.solid(b.up()) || BwWorld.solid(b.up(2))) return false
+        }
+        return true
     }
 
     /** Back to our generator (over our own bridge) to collect and buy more. */

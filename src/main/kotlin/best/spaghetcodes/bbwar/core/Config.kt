@@ -302,7 +302,7 @@ class Config : Vigilant(File(DuckDueller.configLocation), sortingBehavior = Conf
         min = 0,
         max = 48
     )
-    var bedwarsRespawnIron = 12
+    var bedwarsRespawnIron = 32
 
     @Property(
         type = PropertyType.SWITCH,

@@ -188,6 +188,8 @@ object Navigator {
         if (bridging) {
             bridging = false
             bridgeDir = null
+            lastBridgeDir = null
+            DebugLog.event("bedwars bridge: done, $placedCount placed so far, $ghosts removed by the server")
             Movement.stopBackward()
             Movement.stopSneaking()
             Movement.clearLeftRight()
@@ -212,8 +214,11 @@ object Navigator {
     private var lastPlaceAt = 0L
     private var lastBridgeDir: EnumFacing? = null
     private var bridgeYawOff = 0f
-    private var bridgePitch = 82f
-    private var pitchFix = 0f
+    private var bridgePitch = 81f
+    private var crouchTicks = 0
+    private var lastPlaced: BlockPos? = null
+    private var ghosts = 0
+    private var placedCount = 0
 
     /** The next path steps still need a bridge in this direction. */
     private fun stillBridging(f: BlockPos, d: EnumFacing): Boolean {
@@ -251,39 +256,55 @@ object Navigator {
         val edge = (s.x + 0.5) * d.frontOffsetX + (s.z + 0.5) * d.frontOffsetZ + 0.5
         val over = along - edge
 
-        // one steady angle for the whole bridge, like a player: facing straight back, ~82 degrees down.
-        // Hanging over the edge (crouched) that angle puts the crosshair on the side of the block we're on.
+        // a steady angle: facing straight back (fixed yaw), looking down. Once we hang past the edge the
+        // pitch settles where the crosshair is on the middle of the block's side (it barely moves after that).
         val now = System.currentTimeMillis()
         if (d != lastBridgeDir) {
             lastBridgeDir = d
-            bridgeYawOff = RandomUtils.randomDoubleInRange(-1.2, 1.2).toFloat()
-            bridgePitch = RandomUtils.randomDoubleInRange(81.4, 82.4).toFloat()
-            pitchFix = 0f
+            bridgeYawOff = RandomUtils.randomDoubleInRange(-1.0, 1.0).toFloat()
+            bridgePitch = RandomUtils.randomDoubleInRange(80.8, 81.8).toFloat()
+            DebugLog.event("bedwars bridge: going ${d.name.lowercase()} (${BwWorld.blockCount()} blocks)")
         }
         val travelYaw = Math.toDegrees(atan2(d.frontOffsetZ.toDouble(), d.frontOffsetX.toDouble())).toFloat() - 90f
-        BwAim.turnTo(travelYaw + 180f + bridgeYawOff, bridgePitch + pitchFix, 18f)
+        val wantYaw = travelYaw + 180f + bridgeYawOff
+        val eyeY = p.posY + p.getEyeHeight()
+        val wantPitch = if (over > 0.1) {
+            Math.toDegrees(atan2(eyeY - (s.y + 0.5), over)).toFloat().coerceIn(80f, 86f)
+        } else bridgePitch
+        val yawErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(wantYaw - p.rotationYaw))
+        BwAim.turnTo(wantYaw, wantPitch, if (yawErr > 8f) 18f else 3.5f)
+
+        // did the server take back the last block (a ghost block)? log it, then just place it again
+        val lp = lastPlaced
+        if (lp != null && now - lastPlaceAt < 1500 && !BwWorld.solid(lp)) {
+            ghosts++
+            DebugLog.event("bedwars bridge: block at $lp was removed by the server (ghost #$ghosts, over=${"%.2f".format(over)})")
+            lastPlaced = null
+        } else if (lp != null && now - lastPlaceAt >= 1500) lastPlaced = null
 
         // walk backwards; crouch once past the edge (can't fall), un-crouch as soon as the block is down
         Movement.stopForward()
         Movement.stopSprinting()
         Movement.startBackward()
         if (!BwWorld.solid(t) && over > 0.0) {
-            if (!Movement.sneaking()) crouchedAt = now
+            if (!Movement.sneaking()) crouchTicks = 0
             Movement.startSneaking()
+            crouchTicks++
         } else if (BwWorld.solid(t)) {
             Movement.stopSneaking()
+            crouchTicks = 0
         }
 
-        // place when the crosshair is on that face (what the server saw)
-        if (!BwWorld.solid(t) && placeCooldown == 0) {
+        // place only when clearly past the edge and crouched for a couple of ticks (so the server already has
+        // us there and crouched), and only with the crosshair on that face. Placing earlier gets the block
+        // removed again by the server.
+        if (!BwWorld.solid(t) && placeCooldown == 0 && over >= 0.17 && crouchTicks >= 2) {
             if (BwActions.clickFace(s, d)) {
-                placeCooldown = RandomUtils.randomIntInRange(1, 2)
+                placeCooldown = 2
                 lastProgressAt = now
                 lastPlaceAt = now
-            } else if (Movement.sneaking() && over > 0.2 && now - crouchedAt > 500 && now - lastPlaceAt > 500) {
-                // hanging at the edge but the crosshair isn't on the face: nudge the angle a little
-                pitchFix = if (pitchFix >= 3f) -2f else pitchFix + 0.6f
-                crouchedAt = now
+                lastPlaced = t
+                placedCount++
             }
         }
 
@@ -363,7 +384,8 @@ object Navigator {
     private fun plan(start: BlockPos, t: BlockPos) {
         plannedAt = System.currentTimeMillis()
         idx = 0
-        val w = if (bridge) 3.5 else 1.4 // greedy toward the target; bridging costs ~4 per block
+        // greedy toward the target, but not so greedy it bridges past islands it could walk over
+        val w = if (bridge) 2.4 else 1.3
         fun h(p: BlockPos): Double = (abs(t.x - p.x) + abs(t.z - p.z)) * w + abs(t.y - p.y) * 0.5
         fun goal(p: BlockPos): Boolean {
             val dx = t.x - p.x
@@ -381,7 +403,7 @@ object Navigator {
         var expanded = 0
         var reached: Node? = null
 
-        while (open.isNotEmpty() && expanded < 6000) {
+        while (open.isNotEmpty() && expanded < 12000) {
             val cur = open.poll()
             if ((best[cur.pos.toLong()] ?: Double.MAX_VALUE) < cur.g) continue
             expanded++
