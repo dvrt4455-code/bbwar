@@ -11,6 +11,7 @@ import best.spaghetcodes.bbwar.bot.features.MeleeBrain
 import best.spaghetcodes.bbwar.bot.player.Combat
 import best.spaghetcodes.bbwar.utils.RandomUtils
 import best.spaghetcodes.bbwar.utils.TimeUtils
+import best.spaghetcodes.bbwar.bot.Session
 import best.spaghetcodes.bbwar.bot.bedwars.BwWorld
 import best.spaghetcodes.bbwar.bot.bedwars.Navigator
 import best.spaghetcodes.bbwar.bot.bedwars.BwScoreboard
@@ -54,7 +55,23 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     /** Spots where a player placed a block during this game (seen as block updates from the server). */
     private val placed: MutableSet<Long> = Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
 
+    // win / loss for the stats bar: one result per game
+    private var resultCounted = false
+
+    private fun countResult(win: Boolean, why: String) {
+        if (resultCounted) return
+        resultCounted = true
+        if (win) Session.wins++ else Session.losses++
+        DebugLog.event("bedwars: ${if (win) "WIN" else "loss"} ($why)")
+    }
+
     override fun onServerPacket(packet: Packet<*>) {
+        // Hypixel shows a "VICTORY!" title when our team wins
+        if (packet is net.minecraft.network.play.server.S45PacketTitle && packet.message != null) {
+            val t = ChatUtils.removeFormatting(packet.message.unformattedText)
+            if (t.contains("VICTORY", ignoreCase = true)) countResult(true, "victory title")
+            else if (t.contains("GAME OVER", ignoreCase = true)) countResult(false, "game over title")
+        }
         if (!inGame) return
         when (packet) {
             is S23PacketBlockChange -> notePlaced(packet.blockPosition, packet.blockState?.block)
@@ -131,6 +148,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private fun eliminated(why: String) {
         if (!inGame) return
+        countResult(false, "eliminated")
         ChatUtils.info("Bed Wars: eliminated, queueing the next game")
         DebugLog.event("bedwars: eliminated ($why), queueing the next game now")
         inGame = false
@@ -147,12 +165,18 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             t.startsWith("You have been eliminated!") || t.contains("Your bed was destroyed so you are a spectator") ||
                 (t.contains("FINAL KILL") && mc.thePlayer != null && t.startsWith(mc.thePlayer.name + " ")) -> eliminated(t)
             t.startsWith("You have respawned!") -> DebugLog.event("bedwars: respawned (chat)")
+            // our final kill ("Someone was killed by <us>. FINAL KILL!")
+            t.contains("FINAL KILL") && mc.thePlayer != null && t.contains(mc.thePlayer.name) && !t.startsWith(mc.thePlayer.name + " ") -> {
+                Session.finalKills++
+                DebugLog.event("bedwars: FINAL KILL ($t)")
+            }
             t.contains("BED DESTRUCTION") && t.contains("Your Bed") -> {
                 ownBedGone = true
                 DebugLog.event("bedwars: our bed was destroyed")
             }
             // we broke one (the bed block may never have been visible to us)
             t.contains("BED DESTRUCTION") && mc.thePlayer != null && t.contains(mc.thePlayer.name) -> {
+                Session.bedsBroken++
                 val b = targetBed
                 if (b != null) {
                     goneBeds.add(b)
@@ -189,6 +213,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         seenBeds.clear()
         goneBeds.clear()
         BwScoreboard.reset()
+        resultCounted = false
         huntBase = 0
         repositionTo = null
         targetBed = null
@@ -213,6 +238,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     override fun onGameEnd() {
+        if (!resultCounted) TimeUtils.setTimeout(fun () { if (!resultCounted) countResult(false, "game ended, no victory title") }, 2500)
         if (inGame || step != Step.IDLE) DebugLog.endGame("game over (last step $step)")
         inGame = false
         go(Step.IDLE)

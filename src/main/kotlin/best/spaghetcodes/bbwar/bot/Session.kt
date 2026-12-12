@@ -8,6 +8,8 @@ object Session {
 
     var wins = 0
     var losses = 0
+    var finalKills = 0
+    var bedsBroken = 0
     var startTime: Long = -1
 
     fun getSession(): String {
