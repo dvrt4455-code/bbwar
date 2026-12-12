@@ -129,18 +129,23 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     override fun isGameEndMessage(text: String): Boolean = text.contains("1st Killer") || text.contains("Reward Summary")
 
+    private fun eliminated(why: String) {
+        if (!inGame) return
+        ChatUtils.info("Bed Wars: eliminated, queueing the next game")
+        DebugLog.event("bedwars: eliminated ($why), queueing the next game now")
+        inGame = false
+        quickRequeue = true
+        endGameNow()
+    }
+
     /** Bed Wars tells us what happened in chat: use it instead of guessing from the screen. */
     override fun onChatMessage(text: String) {
         if (!inGame) return
         val t = text.trim()
         when {
             // out of this game (died with no bed): queue the next one right away
-            t.startsWith("You have been eliminated!") || t.contains("Your bed was destroyed so you are a spectator") -> {
-                ChatUtils.info("Bed Wars: eliminated, queueing the next game")
-                DebugLog.event("bedwars: eliminated ($t)")
-                inGame = false
-                endGameNow()
-            }
+            t.startsWith("You have been eliminated!") || t.contains("Your bed was destroyed so you are a spectator") ||
+                (t.contains("FINAL KILL") && mc.thePlayer != null && t.startsWith(mc.thePlayer.name + " ")) -> eliminated(t)
             t.startsWith("You have respawned!") -> DebugLog.event("bedwars: respawned (chat)")
             t.contains("BED DESTRUCTION") && t.contains("Your Bed") -> {
                 ownBedGone = true
@@ -312,10 +317,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 Movement.clearAll()
                 DebugLog.event("bedwars: died")
                 Shop.resetSkips() // tools dropped a tier
-            } else if (System.currentTimeMillis() - deadSince > 15000) {
-                ChatUtils.info("Bed Wars: eliminated, queueing the next game")
-                inGame = false
-                endGameNow()
+            } else {
+                // died with no bed (we know from chat / the bed check / the scoreboard): that's it, queue now
+                val us = BwScoreboard.teams.values.firstOrNull { it.us }
+                val noBed = ownBedGone || (us != null && us.state != BwScoreboard.State.BED)
+                val waited = System.currentTimeMillis() - deadSince
+                if ((noBed && waited > 1200) || waited > 15000) eliminated(if (noBed) "died with no bed" else "no respawn after 15 s")
             }
             return
         }

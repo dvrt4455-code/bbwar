@@ -163,6 +163,9 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
     protected open fun noGameRequeueSeconds(): Int = DuckDueller.config?.rqNoGame ?: 30
 
     /** End the game from the bot's side (e.g. eliminated in Bed Wars while the game goes on). */
+    /** Set before endGameNow() to queue again almost at once (eliminated: nothing left to wait for). */
+    protected var quickRequeue = false
+
     protected fun endGameNow() {
         if (!calledGameEnd) {
             calledGameEnd = true
@@ -567,7 +570,8 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
             }
 
             val delay = DuckDueller.config?.autoRqDelay ?: 2000
-            if (DuckDueller.config?.fastRequeue == true) {
+            if (quickRequeue || DuckDueller.config?.fastRequeue == true) {
+                quickRequeue = false
                 TimeUtils.setTimeout(this::joinGame, RandomUtils.randomIntInRange(300, 500))
             } else {
                 TimeUtils.setTimeout(this::joinGame, delay)
