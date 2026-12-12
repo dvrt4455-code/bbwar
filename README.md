@@ -12,14 +12,15 @@ Select **Bed Wars** as *Current Bot* (it's the default) and toggle the bot on: i
 
 1. finds the beds on the map (ours is the one nearest our spawn)
 2. stands on the generator until it has enough iron (36 by default)
-3. walks to the item shop and buys, in order: wool (to 64), a stone sword, a wooden pickaxe,
-   then shears, a wooden axe and more wool if there's iron left
+3. walks to the item shop and buys, in order: wool (to 64), a stone sword, a pickaxe, iron armour
+   and 2 golden apples (with gold), then shears, a wooden axe, chainmail armour and more wool if
+   there's iron left (by name, falling back to Hypixel's default Quick Buy slots)
 4. bridges to the nearest enemy bed (sneak bridging, so it doesn't walk off), jumping single
    steps and mining through walls
 5. digs through the bed's defence with the right tool (shears for wool, pickaxe for end stone,
    axe for wood) and breaks the bed
 6. goes for the next bed, then hunts the remaining players
-7. fights any enemy that comes within 6 blocks (teammates are recognised by scoreboard team or
+7. fights any enemy that comes within 6 blocks (eats a golden apple when low) (teammates are recognised by scoreboard team or
    the colour of their leather armour), sneaking near edges
 8. after dying: collects a little iron, buys wool and carries on; once eliminated it queues the
    next game

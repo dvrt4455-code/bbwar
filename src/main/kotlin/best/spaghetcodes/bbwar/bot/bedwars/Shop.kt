@@ -13,8 +13,23 @@ import net.minecraft.entity.passive.EntityVillager
  */
 object Shop {
 
-    /** What to buy, in order: the name shown in the shop, its category page, iron cost, and when to stop. */
-    class Want(val name: String, val category: String, val iron: Int, val enough: () -> Boolean)
+    /**
+     * What to buy, in order: (part of) the name shown in the shop, its category page, its cost, and when to stop.
+     */
+    class Want(val name: String, val category: String, val iron: Int, val gold: Int = 0, val enough: () -> Boolean)
+
+    /**
+     * Hypixel's default Quick Buy page (the one the shop opens on): where each item sits, in case its name
+     * doesn't match. Row 1 = category pages, row 2 = glass, items from slot 19.
+     */
+    private val QUICK_BUY = mapOf(
+        "Wool" to 19, "Stone Sword" to 20, "Chainmail" to 21, "Pickaxe" to 22, "Bow" to 23, "Speed" to 24, "TNT" to 25,
+        "Planks" to 28, "Iron Sword" to 29, "Iron Armor" to 30, "Shears" to 31, "Arrow" to 32, "Invisibility" to 33, "Water" to 34
+    )
+    private val CATEGORIES = mapOf(
+        "Quick Buy" to 0, "Blocks" to 1, "Melee" to 2, "Armor" to 3, "Tools" to 4,
+        "Ranged" to 5, "Potions" to 6, "Utility" to 7, "Rotating" to 8
+    )
 
     private val mc get() = DuckDueller.mc
 
@@ -59,7 +74,8 @@ object Shop {
         nextClickAt = now + RandomUtils.randomIntInRange(180, 320)
 
         val iron = BwWorld.count("ingotIron")
-        val want = wants.firstOrNull { !it.enough() && iron >= it.iron }
+        val gold = BwWorld.count("ingotGold")
+        val want = wants.firstOrNull { !it.enough() && iron >= it.iron && gold >= it.gold }
         if (want == null || ++tries > 40) {
             mc.thePlayer.closeScreen()
             busy = false
@@ -72,8 +88,17 @@ object Shop {
         for (i in 0 until shopSlots) {
             val stack = container.inventorySlots[i].stack ?: continue
             val name = ChatUtils.removeFormatting(stack.displayName)
-            if (i >= 9 && name.equals(want.name, ignoreCase = true)) itemSlot = i
+            if (i >= 18 && itemSlot < 0 && name.contains(want.name, ignoreCase = true)) itemSlot = i
             if (i < 9 && name.contains(want.category, ignoreCase = true)) categorySlot = i
+        }
+        // not found by name: on the Quick Buy page, use where it normally is
+        if (itemSlot < 0 && lastCategory == null) {
+            val known = QUICK_BUY.entries.firstOrNull { want.name.contains(it.key, ignoreCase = true) || it.key.contains(want.name, ignoreCase = true) }?.value
+            if (known != null && known < shopSlots && container.inventorySlots[known].stack != null) itemSlot = known
+        }
+        if (categorySlot < 0) {
+            val known = CATEGORIES.entries.firstOrNull { want.category.contains(it.key, ignoreCase = true) }?.value
+            if (known != null && known < shopSlots && container.inventorySlots[known].stack != null) categorySlot = known
         }
         when {
             itemSlot >= 0 -> {

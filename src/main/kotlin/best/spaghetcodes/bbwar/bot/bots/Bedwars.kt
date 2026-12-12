@@ -280,11 +280,20 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private fun shoppingList(): List<Shop.Want> = listOf(
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 64 },
         Shop.Want("Stone Sword", "Melee", 10) { BwWorld.has("swordStone") || BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
-        Shop.Want("Wooden Pickaxe", "Tools", 10) { BwWorld.has("pickaxe") },
+        Shop.Want("Pickaxe", "Tools", 10) { BwWorld.has("pickaxe") },
+        // gold: iron armour (permanent) first, then golden apples to eat in fights
+        Shop.Want("Iron Armor", "Armor", 0, 12) { wearing("bootsIron") || wearing("bootsDiamond") },
+        Shop.Want("Golden Apple", "Utility", 0, 3) { BwWorld.count("appleGold") >= 2 },
         Shop.Want("Shears", "Tools", 20) { BwWorld.has("shears") },
         Shop.Want("Wooden Axe", "Tools", 10) { BwWorld.has("hatchet") },
+        Shop.Want("Chainmail", "Armor", 24) { wearing("bootsChain") || wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 128 }
     )
+
+    private fun wearing(kind: String): Boolean {
+        val boots = mc.thePlayer?.inventory?.armorInventory?.get(0) ?: return false
+        return boots.unlocalizedName.contains(kind)
+    }
 
     private fun afterShopping() {
         DebugLog.event("bedwars: shopping done (${BwWorld.blockCount()} blocks)")
@@ -360,7 +369,24 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     // ------------------------------------------------------------------ fighting
 
+    private var eatingUntil = 0L
+    private var lastEat = 0L
+
     private fun fight(dist: Float) {
+        val now = System.currentTimeMillis()
+        if (now < eatingUntil) return // eating: hold still-ish, don't swap items
+        // low: eat a golden apple (not in the middle of a combo, and not too often)
+        val hp = mc.thePlayer.health
+        if (hp <= 8f && now - lastEat > 6000 && combo == 0 && BwWorld.hold("appleGold")) {
+            lastEat = now
+            val t = RandomUtils.randomIntInRange(1750, 1950)
+            eatingUntil = now + t + 150
+            Mouse.stopLeftAC()
+            Movement.stopForward()
+            Mouse.rClick(t)
+            DebugLog.event("bedwars: eating a golden apple at ${"%.1f".format(hp)} hp")
+            return
+        }
         if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
         Mouse.startTracking()
         Mouse.startLeftAC()
