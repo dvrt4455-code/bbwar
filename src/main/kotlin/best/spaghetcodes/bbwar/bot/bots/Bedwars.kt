@@ -331,40 +331,90 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         BwAim.lookAt(Vec3(0.0, p.posY + p.eyeHeight, 0.0), maxStep)
     }
 
+    private var genWalkTarget: BlockPos? = null
+    private var backingSince = 0L
+    private var lastBackPos: Vec3? = null
+    private var stillSince = 0L
+
     /**
-     * Like the reference bot: the generator is behind the spawn, on the side away from the middle. Face the
-     * middle and walk backwards until iron or gold gets picked up, and save that spot as our generator.
+     * Find our generator.
+     * 1. Look for the iron / gold it drops (it starts within a second or two): that's exactly where it is.
+     *    Walk onto it (the walker sneaks near edges, so it can't fall off).
+     * 2. No drops seen after a few seconds: do it like the reference bot, face the middle and back into it
+     *    until iron / gold gets picked up, but SNEAKING the whole time so a map with nothing behind the
+     *    generator can't walk us off the island. Stop if we stop moving (we're at an edge).
      */
     private fun findGenerator() {
+        val p = mc.thePlayer
         val now = System.currentTimeMillis()
         if (genSearchStart == 0L) {
             genSearchStart = now
             resourcesAtStart = resources()
+            genWalkTarget = null
+            backingSince = 0L
+            lastBackPos = null
         }
-        lookAtMid()
+        // picked something up: we're standing on it
         if (resources() > resourcesAtStart) {
-            Movement.stopBackward()
-            generator = BwWorld.feet()
-            ChatUtils.info("Bed Wars: generator saved at ${generator!!.x}, ${generator!!.y}, ${generator!!.z}")
-            DebugLog.event("bedwars: generator at $generator (picked up resources)")
-            go(Step.SCAN)
+            saveGenerator(BwWorld.feet(), "picked up resources")
             return
         }
-        // never back off an edge
-        val back = BwWorld.feet().offset(mc.thePlayer.horizontalFacing.opposite)
-        if (!BwWorld.solid(back.down()) && !BwWorld.solid(back.down(2))) {
-            Movement.stopBackward()
-            DebugLog.event("bedwars: edge behind us while finding the generator")
-            genSearchStart = now - 8000 // give up walking: use the dropped items
+        // 1) the drops show where it is
+        val s = spawn ?: BwWorld.feet()
+        if (genWalkTarget == null) {
+            val v = Vec3(s.x + 0.5, s.y.toDouble(), s.z + 0.5)
+            val item = BwWorld.nearestItem("ingotIron", v, 20.0) ?: BwWorld.nearestItem("ingotGold", v, 20.0)
+            if (item != null && Math.abs(item.posY - p.posY) < 4) {
+                genWalkTarget = BlockPos(item.posX, item.posY, item.posZ)
+                Movement.clearAll()
+                DebugLog.event("bedwars: generator drops seen at $genWalkTarget, walking there")
+            }
         }
-        if (now - genSearchStart > 8000) {
-            Movement.stopBackward()
-            generator = generatorFromItems(spawn ?: BwWorld.feet())
-            DebugLog.event("bedwars: generator from dropped items: $generator")
-            go(Step.SCAN)
+        val target = genWalkTarget
+        if (target != null) {
+            Navigator.goTo(target, 0.5, false)
+            when (Navigator.tick()) {
+                Navigator.Status.ARRIVED -> saveGenerator(target, "walked onto the drops")
+                Navigator.Status.STUCK -> saveGenerator(target, "drops (couldn't step right onto them)")
+                else -> {}
+            }
+            if (now - genSearchStart > 15000) saveGenerator(target, "drops (timeout)")
             return
         }
-        if (now - genSearchStart > RandomUtils.randomIntInRange(250, 400)) Movement.startBackward()
+        // 2) nothing dropped yet: wait a moment, then back up carefully
+        lookAtMid()
+        if (now - genSearchStart < 2500) return
+        if (backingSince == 0L) {
+            backingSince = now
+            stillSince = now
+            DebugLog.event("bedwars: no generator drops seen, backing up (sneaking)")
+        }
+        Movement.stopSprinting()
+        Movement.startSneaking() // can't walk off an edge while sneaking
+        Movement.startBackward()
+        val pos = Vec3(p.posX, p.posY, p.posZ)
+        val last = lastBackPos
+        if (last == null || last.distanceTo(pos) > 0.05) stillSince = now
+        lastBackPos = pos
+        // stopped moving (edge / wall), or backing up for too long: give up and take where we are
+        if (now - stillSince > 1200 || now - backingSince > 6000) {
+            Movement.clearAll()
+            val g = generatorFromItems(s)
+            if (g != null) {
+                genWalkTarget = g // drops showed up meanwhile: walk there
+                return
+            }
+            saveGenerator(BwWorld.feet(), "best guess (no drops seen)")
+        }
+    }
+
+    private fun saveGenerator(g: BlockPos, how: String) {
+        Movement.clearAll()
+        Navigator.stop()
+        generator = g
+        ChatUtils.info("Bed Wars: generator saved at ${g.x}, ${g.y}, ${g.z}")
+        DebugLog.event("bedwars: generator at $g ($how)")
+        go(Step.SCAN)
     }
 
     /** Fallback: where iron / gold ingots lie on the ground near our base. */
