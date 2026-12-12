@@ -243,14 +243,51 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     // ------------------------------------------------------------------ steps
 
+    /**
+     * Our bed is the one nearest our spawn. Hypixel's 4-team maps are built around (0, 0) with the bases a
+     * quarter-turn apart, so the enemy beds are our bed turned 90, 180 and 270 degrees around the middle:
+     * that finds them even when they're too far away to be loaded. Beds we actually saw replace the guesses.
+     */
     private fun sortBeds() {
         val s = spawn ?: return
-        val beds = BwWorld.distinctBeds(scan?.beds ?: emptyList()).sortedBy { it.distanceSq(s) }
-        ownBed = beds.firstOrNull()
+        val seen = BwWorld.distinctBeds(scan?.beds ?: emptyList()).sortedBy { it.distanceSq(s) }
+        ownBed = seen.firstOrNull()
         enemyBeds.clear()
-        enemyBeds.addAll(beds.drop(1))
-        ChatUtils.info("Bed Wars: found ${beds.size} beds (${enemyBeds.size} enemy)")
-        DebugLog.event("bedwars: own bed $ownBed, enemy beds $enemyBeds")
+        val own = ownBed
+        val others = seen.drop(1).toMutableList()
+        if (own != null && (own.x * own.x + own.z * own.z) > 20 * 20) {
+            val turns = listOf(
+                BlockPos(-own.z, own.y, own.x),
+                BlockPos(-own.x, own.y, -own.z),
+                BlockPos(own.z, own.y, -own.x)
+            )
+            for (guess in turns) {
+                val real = others.minByOrNull { it.distanceSq(guess) }
+                if (real != null && real.distanceSq(guess) <= 12.0 * 12.0) {
+                    enemyBeds.add(real)
+                    others.remove(real)
+                } else enemyBeds.add(guess)
+            }
+        }
+        enemyBeds.addAll(others) // anything else we saw (an odd map layout)
+        ChatUtils.info("Bed Wars: our bed at ${own?.x}, ${own?.z}; ${enemyBeds.size} enemy beds to rush")
+        DebugLog.event("bedwars: own bed $own, enemy beds $enemyBeds (seen ${seen.size})")
+    }
+
+    /** A guessed bed spot: once it's loaded, find the real bed near it (or drop it if there's none). */
+    private fun refineBed(guess: BlockPos): BlockPos? {
+        if (!mc.theWorld.isBlockLoaded(guess)) return guess
+        if (BwWorld.isBed(guess)) return guess
+        var best: BlockPos? = null
+        var bestD = Double.MAX_VALUE
+        for (dx in -10..10) for (dz in -10..10) for (dy in -6..6) {
+            val b = guess.add(dx, dy, dz)
+            if (BwWorld.isBed(b)) {
+                val d = b.distanceSq(guess)
+                if (d < bestD) { bestD = d; best = b }
+            }
+        }
+        return best
     }
 
     private fun collect() {
@@ -421,7 +458,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * to reach a base, a sword, a pickaxe for end stone; then shears / an axe and more wool if there's iron left.
      */
     private fun shoppingList(): List<Shop.Want> = listOf(
-        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 64 },
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 96 },
         Shop.Want("Stone Sword", "Melee", 10) { BwWorld.has("swordStone") || BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
         Shop.Want("Pickaxe", "Tools", 10) { BwWorld.has("pickaxe") },
         // gold: iron armour (permanent) first, then golden apples to eat in fights
@@ -447,14 +484,25 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     /** Next enemy bed that's still standing, or hunt players. */
     private fun nextTarget(): Step {
         val s = spawn
-        enemyBeds.removeAll { !BwWorld.isBed(it) && mc.theWorld.isBlockLoaded(it) }
+        enemyBeds.removeAll { mc.theWorld.isBlockLoaded(it) && Navigator.distTo(it) < 60 && refineBed(it) == null }
         targetBed = if (s != null) enemyBeds.minByOrNull { Navigator.distTo(it) } else enemyBeds.firstOrNull()
         return if (targetBed != null) Step.TO_BED else Step.HUNT
     }
 
     private fun toBed() {
-        val bed = targetBed ?: run { go(nextTarget()); return }
-        if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed)) {
+        var bed = targetBed ?: run { go(nextTarget()); return }
+        // a guessed spot: snap to the real bed as soon as we can see it
+        if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed) && Navigator.distTo(bed) < 60) {
+            val real = refineBed(bed)
+            if (real != null && real != bed) {
+                DebugLog.event("bedwars: bed guess $bed -> real bed $real")
+                enemyBeds.remove(bed)
+                enemyBeds.add(real)
+                targetBed = real
+                bed = real
+            }
+        }
+        if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed) && Navigator.distTo(bed) < 60) {
             ChatUtils.info("Bed Wars: that bed is gone already")
             go(nextTarget())
             return

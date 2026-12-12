@@ -30,6 +30,10 @@ object Navigator {
     private var lastTick = -1
     private var bridging = false       // were we placing blocks last tick (to hesitate when a bridge starts)
     private var sprintJumping = false  // this open-ground stretch: sprint-jump it
+    private var miningPos: BlockPos? = null
+    private var miningSince = 0L
+    private var aroundUntil = 0L      // walking around a block we couldn't break
+    private var aroundLeft = false
 
     fun goTo(t: BlockPos, arriveWithin: Double, allowBridge: Boolean) {
         if (target == null || target != t) {
@@ -95,8 +99,29 @@ object Navigator {
                 Movement.startForward()
                 if (p.onGround) Movement.singleJump(RandomUtils.randomIntInRange(120, 180))
             } else {
+                val m = if (BwWorld.solid(c.up())) c.up() else c
+                if (m != miningPos) {
+                    miningPos = m
+                    miningSince = now
+                }
+                // Hypixel map blocks can't be broken: if it's not coming off, walk around it instead
+                if (now - miningSince > 1800) {
+                    aroundLeft = !aroundLeft
+                    aroundUntil = now + RandomUtils.randomIntInRange(600, 900)
+                    miningSince = now + 1000
+                    DebugLog.event("bedwars nav: can't break $m, going around ${if (aroundLeft) "left" else "right"}")
+                }
+                if (now < aroundUntil) {
+                    val side = if (aroundLeft) dir.rotateYCCW() else dir.rotateY()
+                    if (BwWorld.solid(f.offset(side).down()) && !BwWorld.solid(f.offset(side)) && !BwWorld.solid(f.offset(side).up())) {
+                        if (aroundLeft) { Movement.stopRight(); Movement.startLeft() } else { Movement.stopLeft(); Movement.startRight() }
+                        Movement.stopForward()
+                        return Status.MOVING
+                    }
+                }
+                Movement.clearLeftRight()
                 Movement.stopForward()
-                BwActions.mine(if (BwWorld.solid(c.up())) c.up() else c)
+                BwActions.mine(m)
             }
             return Status.MOVING
         }
@@ -127,6 +152,7 @@ object Navigator {
             if (placeCooldown == 0 && BwActions.placeAt(need)) placeCooldown = BwHuman.placeDelay()
             return Status.MOVING
         }
+        if (now >= aroundUntil) Movement.clearLeftRight()
         if (bridging) {
             bridging = false
             // back on open ground: maybe sprint-jump this stretch, like players do
