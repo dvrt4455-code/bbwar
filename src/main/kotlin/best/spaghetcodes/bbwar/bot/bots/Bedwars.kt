@@ -326,7 +326,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (DuckDueller.config?.bedwarsFight != false && step != Step.FIND_GEN && !fighting) {
             val raider = bedRaider()
             val home = ownBed
-            if (raider != null && home != null && p.getDistanceSq(home) < 80.0 * 80.0) {
+            // go back for it if we're not far off, or from further away when they're right at the bed
+            val raiderAtBed = raider != null && home != null && raider.getDistanceSq(home) < 8.0 * 8.0
+            if (raider != null && home != null && p.getDistanceSq(home) < (if (raiderAtBed) 80.0 * 80.0 else 55.0 * 55.0)) {
                 if (step == Step.SORT) {
                     if (mc.currentScreen != null) mc.thePlayer.closeScreen()
                     go(nextTarget())
@@ -1374,7 +1376,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (abs(e.posY - bed.y) > 8) continue
             // near it (24), or further out (32) while the defence is being broken or they're coming at it
             val coming = approachingBase(e, bed)
-            val limit = if (defenceBroken || coming) 32.0 * 32.0 else 24.0 * 24.0
+            val limit = if (defenceBroken) 30.0 * 30.0 else if (coming) 26.0 * 26.0 else 20.0 * 20.0
             if (d < limit && d < bestD) { bestD = d; best = e }
         }
         return best
