@@ -392,6 +392,27 @@ object Navigator {
         if (wantX * leftX + wantZ * leftZ > 0) { Movement.stopRight(); Movement.startLeft() } else { Movement.stopLeft(); Movement.startRight() }
     }
 
+    /**
+     * How many blocks a trip from here to t would need (the bridged steps of a planned route). Plans without
+     * touching the current route. -1 if no route was found at all.
+     */
+    fun estimateBlocks(t: BlockPos): Int {
+        val savedTarget = target; val savedPath = path; val savedIdx = idx; val savedBridge = bridge; val savedArrive = arrive
+        target = t; bridge = true; arrive = 2.5
+        plan(BwWorld.feet(), t)
+        val p = path
+        var n = 0
+        for (k in 1 until p.size) {
+            val node = p[k]
+            val prev = p[k - 1]
+            val jump = abs(node.x - prev.x) + abs(node.z - prev.z) > 1
+            if (!jump && !BwWorld.solid(node.down())) n++
+        }
+        val found = p.size > 1
+        target = savedTarget; path = savedPath; idx = savedIdx; bridge = savedBridge; arrive = savedArrive
+        return if (found) n else -1
+    }
+
     /** True while we're in the middle of building a bridge. */
     fun isBridging(): Boolean = bridging && target != null
 

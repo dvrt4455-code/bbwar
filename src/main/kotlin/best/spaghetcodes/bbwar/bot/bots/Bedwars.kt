@@ -273,7 +273,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         if (step == Step.DEAD) {
             DebugLog.event("bedwars: respawned")
-            collectUntilIron = DuckDueller.config?.bedwarsRespawnIron ?: 12
+            // enough for the whole next rush at once (not three trips to the shop)
+            collectUntilIron = maxOf(DuckDueller.config?.bedwarsRespawnIron ?: 12, ironFor(wantBlocks)).coerceAtMost(64)
             go(Step.COLLECT)
         }
 
@@ -283,7 +284,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // fighting comes first when someone is close
         val enemy = opponent()
         val enemyDist = if (enemy != null) p.getDistanceToEntity(enemy) else 999f
-        if (DuckDueller.config?.bedwarsFight != false && enemy != null && enemyDist < 6f && step != Step.SHOPPING) {
+        val reachable = enemy != null && (abs(enemy.posY - p.posY) < 3.0 || p.hurtTime > 0)
+        if (DuckDueller.config?.bedwarsFight != false && enemy != null && enemyDist < 6f && reachable && step != Step.SHOPPING) {
             if (!fighting) {
                 fighting = true
                 Navigator.stop()
@@ -616,7 +618,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 64 },
         Shop.Want("Stone Sword", "Melee", 10) { BwWorld.has("swordStone") || BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
         // the bridge to the next base is long (~100+ blocks in 4v4v4v4): blocks before anything else
-        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 128 },
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= maxOf(128, wantBlocks) },
         // most bed defences are wool: shears cut it in a moment (and you keep them after dying)
         Shop.Want("Shears", "Tools", 20) { BwWorld.has("shears") },
         // for end stone in the defence
@@ -642,12 +644,40 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * Don't set off on a long bridge with a handful of blocks (it runs out halfway and stands in the void):
      * with fewer than ~96 blocks, collect a bit more iron and buy more wool first (at most twice in a row).
      */
+    private var wantBlocks = 96
+
+    /**
+     * How many blocks the next rush needs: plan the route to the next bed and count its bridged steps (plus a
+     * margin), at least 64 and at most 192.
+     */
+    private fun blocksForRush(): Int {
+        val step = nextTarget()
+        val bed = targetBed
+        if (step != Step.TO_BED || bed == null) return 64
+        val need = Navigator.estimateBlocks(bed)
+        val want = if (need < 0) 128 else (need + 12).coerceIn(64, 192)
+        DebugLog.event("bedwars: the route to $bed needs about $need blocks, want $want")
+        return want
+    }
+
+    /** Iron needed to buy wool up to [blocks] (and a stone sword if we have none). */
+    private fun ironFor(blocks: Int): Int {
+        val wool = ((blocks - BwWorld.blockCount() + 15) / 16).coerceAtLeast(0) * 4
+        val sword = if (BwWorld.has("swordStone") || BwWorld.has("swordIron") || BwWorld.has("swordDiamond")) 0 else 10
+        return wool + sword
+    }
+
+    /**
+     * Don't set off on a bridge we can't finish (it runs out halfway and stands in the void): if the route
+     * needs more blocks than we have, collect the iron for all of them at once and buy them (at most twice).
+     */
     private fun afterShopping() {
         val blocks = BwWorld.blockCount()
-        DebugLog.event("bedwars: shopping done ($blocks blocks)")
-        if (blocks < 96 && moreBlocksTrips < 2) {
+        wantBlocks = blocksForRush()
+        DebugLog.event("bedwars: shopping done ($blocks blocks, want $wantBlocks)")
+        if (blocks < wantBlocks - 8 && moreBlocksTrips < 2) {
             moreBlocksTrips++
-            val needIron = ((96 - blocks + 15) / 16) * 4
+            val needIron = ironFor(wantBlocks)
             collectUntilIron = BwWorld.count("ingotIron") + needIron
             DebugLog.event("bedwars: only $blocks blocks, collecting $needIron more iron for wool first")
             go(Step.COLLECT)
