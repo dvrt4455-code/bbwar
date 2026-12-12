@@ -1,0 +1,44 @@
+name: Build mod jar
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # a build normally takes 2-4 minutes; never let a stuck one sit for hours
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          # keep Gradle's downloads (Minecraft, mappings, loom, dependencies) between builds
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      # a download that stalls makes Gradle wait forever: each attempt gets a hard time limit, and one retry
+      - name: Build
+        run: |
+          for attempt in 1 2; do
+            echo "Build attempt $attempt"
+            if timeout 600 ./gradlew build --no-daemon --stacktrace; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed or timed out"
+            ./gradlew --stop || true
+          done
+          exit 1
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: BBWar-jar
+          path: build/libs/*.jar
