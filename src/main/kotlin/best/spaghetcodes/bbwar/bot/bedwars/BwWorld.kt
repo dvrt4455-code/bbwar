@@ -3,6 +3,10 @@ package best.spaghetcodes.bbwar.bot.bedwars
 import best.spaghetcodes.bbwar.DuckDueller
 import net.minecraft.block.Block
 import net.minecraft.block.material.Material
+import best.spaghetcodes.bbwar.utils.ChatUtils
+import net.minecraft.entity.Entity
+import net.minecraft.entity.EntityLivingBase
+import net.minecraft.entity.item.EntityArmorStand
 import net.minecraft.entity.item.EntityItem
 import net.minecraft.entity.passive.EntityVillager
 import net.minecraft.init.Blocks
@@ -98,6 +102,41 @@ object BwWorld {
             }
         }
         return best
+    }
+
+    /**
+     * The item shop: Hypixel shows "ITEM SHOP" on a floating name (an armor stand) above the shopkeeper.
+     * Returns the entity to right-click (the shopkeeper under that name, or the name itself), nearest to the
+     * point. This doesn't pick the team upgrades shopkeeper by mistake like "nearest villager" can.
+     */
+    fun itemShop(near: Vec3, range: Double): Entity? {
+        var stand: Entity? = null
+        var bestD = range * range
+        for (e in mc.theWorld.loadedEntityList) {
+            if (e !is EntityArmorStand) continue
+            val name = ChatUtils.removeFormatting(e.customNameTag ?: "")
+            if (!name.contains("ITEM SHOP", ignoreCase = true)) continue
+            val d = e.getDistanceSq(near.xCoord, near.yCoord, near.zCoord)
+            if (d < bestD) {
+                bestD = d
+                stand = e
+            }
+        }
+        val s = stand ?: return nearestShop(near, range)
+        // the shopkeeper itself stands right under its name
+        var keeper: Entity? = null
+        var kd = 3.0 * 3.0
+        for (e in mc.theWorld.loadedEntityList) {
+            if (e === s || e is EntityArmorStand || e === mc.thePlayer || e !is EntityLivingBase) continue
+            val dx = e.posX - s.posX
+            val dz = e.posZ - s.posZ
+            val d = dx * dx + dz * dz
+            if (d < kd && Math.abs(e.posY - s.posY) < 3.5) {
+                kd = d
+                keeper = e
+            }
+        }
+        return keeper ?: s
     }
 
     /** The nearest shopkeeper (villager) to a point; "Item Shop" if we can tell. */

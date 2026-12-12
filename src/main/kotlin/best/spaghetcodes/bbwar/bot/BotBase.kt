@@ -147,6 +147,9 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
     protected open fun isGameStartMessage(text: String): Boolean = false
     protected open fun isGameEndMessage(text: String): Boolean = false
 
+    /** Every chat line while toggled (formatting removed), for bots that react to game messages. */
+    protected open fun onChatMessage(text: String) {}
+
     /** Which player to fight (duels: the only other player; Bed Wars: the nearest enemy). */
     protected open fun findOpponent(): EntityPlayer? = EntityUtils.getOpponentEntity()
 
@@ -377,6 +380,8 @@ open class BotBase(open val queueCommand: String, val quickRefresh: Int = 10000)
         if (toggled() && mc.thePlayer != null) {
 
             // The "No stats found, dodging..." check that used to run here is removed: it never dodges for that.
+            onChatMessage(unformatted)
+
             if (unformatted.contains("The game starts in 1 second!")) {
                 beforeStart()
             }

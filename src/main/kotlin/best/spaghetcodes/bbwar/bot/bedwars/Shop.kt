@@ -5,7 +5,7 @@ import best.spaghetcodes.bbwar.bot.DebugLog
 import best.spaghetcodes.bbwar.utils.ChatUtils
 import best.spaghetcodes.bbwar.utils.RandomUtils
 import net.minecraft.client.gui.inventory.GuiChest
-import net.minecraft.entity.passive.EntityVillager
+import net.minecraft.entity.Entity
 
 /**
  * Buys from the item shop: opens it by right-clicking the shopkeeper, then clicks items by their name
@@ -19,12 +19,13 @@ object Shop {
     class Want(val name: String, val category: String, val iron: Int, val gold: Int = 0, val enough: () -> Boolean)
 
     /**
-     * Hypixel's default Quick Buy page (the one the shop opens on): where each item sits, in case its name
-     * doesn't match. Row 1 = category pages, row 2 = glass, items from slot 19.
+     * Our Quick Buy page (the one the shop opens on), slot by slot. Row 1 = category pages, row 2 = glass,
+     * then three rows of seven items. Items are clicked by their slot here first.
      */
-    private val QUICK_BUY = mapOf(
+    val QUICK_BUY = mapOf(
         "Wool" to 19, "Stone Sword" to 20, "Chainmail" to 21, "Pickaxe" to 22, "Bow" to 23, "Speed" to 24, "TNT" to 25,
-        "Planks" to 28, "Iron Sword" to 29, "Iron Armor" to 30, "Shears" to 31, "Arrow" to 32, "Invisibility" to 33, "Water" to 34
+        "Planks" to 28, "Iron Sword" to 29, "Iron Armor" to 30, "Shears" to 31, "Arrow" to 32, "Invisibility" to 33, "Axe" to 34,
+        "Bridge Egg" to 37, "Water" to 38, "Ladder" to 39, "Golden Apple" to 40, "End Stone" to 41, "Glass" to 42, "Knockback Stick" to 43
     )
     private val CATEGORIES = mapOf(
         "Quick Buy" to 0, "Blocks" to 1, "Melee" to 2, "Armor" to 3, "Tools" to 4,
@@ -41,15 +42,29 @@ object Shop {
     var busy = false
         private set
 
-    /** Start a shopping trip (the shop must be in reach). */
-    fun start(list: List<Want>, villager: EntityVillager) {
+    private var keeper: Entity? = null
+    private var nextOpenTry = 0L
+
+    /** Start a shopping trip (the shopkeeper must be in reach): right-click it until the shop opens. */
+    fun start(list: List<Want>, shopkeeper: Entity) {
         wants = list
         busy = true
         tries = 0
         lastCategory = null
+        keeper = shopkeeper
         openedAt = System.currentTimeMillis()
+        nextOpenTry = 0L
         nextClickAt = openedAt + RandomUtils.randomIntInRange(250, 400)
-        mc.playerController.interactWithEntitySendPacket(mc.thePlayer, villager)
+    }
+
+    private fun rightClick(e: Entity) {
+        val p = mc.thePlayer
+        BwAim.lookAt(net.minecraft.util.Vec3(e.posX, e.posY + e.eyeHeight * 0.8, e.posZ), 40f)
+        // like a real right click: "interact at" the spot, then "interact"
+        val hit = net.minecraft.util.Vec3(e.posX, e.posY + e.height * 0.6, e.posZ)
+        mc.playerController.isPlayerRightClickingOnEntity(p, e, net.minecraft.util.MovingObjectPosition(e, hit))
+        mc.playerController.interactWithEntitySendPacket(p, e)
+        p.swingItem()
     }
 
     fun abort() {
@@ -63,10 +78,18 @@ object Shop {
         val now = System.currentTimeMillis()
         val screen = mc.currentScreen
         if (screen !is GuiChest) {
-            if (now - openedAt > 2500) {
+            if (now - openedAt > 4000) {
                 DebugLog.event("bedwars shop: the shop didn't open")
                 busy = false
                 return true
+            }
+            val k = keeper
+            if (k != null) {
+                BwAim.lookAt(net.minecraft.util.Vec3(k.posX, k.posY + k.eyeHeight * 0.8, k.posZ), 40f)
+                if (now >= nextOpenTry) {
+                    nextOpenTry = now + RandomUtils.randomIntInRange(250, 450)
+                    rightClick(k)
+                }
             }
             return false
         }
@@ -85,16 +108,15 @@ object Shop {
         val shopSlots = container.inventorySlots.size - 36 // the rest is our own inventory
         var itemSlot = -1
         var categorySlot = -1
-        for (i in 0 until shopSlots) {
+        if (lastCategory == null) {
+            val known = QUICK_BUY.entries.firstOrNull { want.name.contains(it.key, ignoreCase = true) || it.key.contains(want.name, ignoreCase = true) }?.value
+            if (known != null && known < shopSlots && container.inventorySlots[known].stack != null) itemSlot = known
+        }
+        if (itemSlot < 0) for (i in 0 until shopSlots) {
             val stack = container.inventorySlots[i].stack ?: continue
             val name = ChatUtils.removeFormatting(stack.displayName)
             if (i >= 18 && itemSlot < 0 && name.contains(want.name, ignoreCase = true)) itemSlot = i
             if (i < 9 && name.contains(want.category, ignoreCase = true)) categorySlot = i
-        }
-        // not found by name: on the Quick Buy page, use where it normally is
-        if (itemSlot < 0 && lastCategory == null) {
-            val known = QUICK_BUY.entries.firstOrNull { want.name.contains(it.key, ignoreCase = true) || it.key.contains(want.name, ignoreCase = true) }?.value
-            if (known != null && known < shopSlots && container.inventorySlots[known].stack != null) itemSlot = known
         }
         if (categorySlot < 0) {
             val known = CATEGORIES.entries.firstOrNull { want.category.contains(it.key, ignoreCase = true) }?.value

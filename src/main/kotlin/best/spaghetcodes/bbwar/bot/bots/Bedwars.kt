@@ -5,6 +5,7 @@ import best.spaghetcodes.bbwar.bot.BotBase
 import best.spaghetcodes.bbwar.bot.DebugLog
 import best.spaghetcodes.bbwar.bot.StateManager
 import best.spaghetcodes.bbwar.bot.bedwars.BwActions
+import best.spaghetcodes.bbwar.bot.bedwars.BwAim
 import best.spaghetcodes.bbwar.bot.bedwars.BwHuman
 import best.spaghetcodes.bbwar.bot.features.MeleeBrain
 import best.spaghetcodes.bbwar.bot.player.Combat
@@ -38,7 +39,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             else -> "/play bedwars_four_four"
         }
 
-    private enum class Step { IDLE, SCAN, COLLECT, TO_SHOP, SHOPPING, TO_BED, BREAK_BED, HUNT, HOME, DEAD }
+    private enum class Step { IDLE, FIND_GEN, SCAN, COLLECT, TO_SHOP, SHOPPING, TO_BED, BREAK_BED, HUNT, HOME, DEAD }
 
     private var step = Step.IDLE
     private var inGame = false
@@ -56,12 +57,45 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var deadSince = 0L
     private var stuckCount = 0
     private var fighting = false
+    private var ownBedGone = false
+
+    // finding the generator: face the middle and back up until iron / gold lands in our inventory
+    private var genSearchStart = 0L
+    private var resourcesAtStart = 0
 
     // ------------------------------------------------------------------ game start / end
 
     override fun isGameStartMessage(text: String): Boolean = text.contains("Protect your bed and destroy the enemy beds")
 
-    override fun isGameEndMessage(text: String): Boolean = text.contains("1st Killer")
+    override fun isGameEndMessage(text: String): Boolean = text.contains("1st Killer") || text.contains("Reward Summary")
+
+    /** Bed Wars tells us what happened in chat: use it instead of guessing from the screen. */
+    override fun onChatMessage(text: String) {
+        if (!inGame) return
+        val t = text.trim()
+        when {
+            // out of this game (died with no bed): queue the next one right away
+            t.startsWith("You have been eliminated!") || t.contains("Your bed was destroyed so you are a spectator") -> {
+                ChatUtils.info("Bed Wars: eliminated, queueing the next game")
+                DebugLog.event("bedwars: eliminated ($t)")
+                inGame = false
+                endGameNow()
+            }
+            t.startsWith("You have respawned!") -> DebugLog.event("bedwars: respawned (chat)")
+            t.contains("BED DESTRUCTION") && t.contains("Your Bed") -> {
+                ownBedGone = true
+                DebugLog.event("bedwars: our bed was destroyed")
+            }
+            // Hypixel's AFK warning: move a little (forward, right, left, back) like the reference bot
+            t.contains("You will be afk") -> {
+                DebugLog.event("bedwars: afk warning, moving")
+                Movement.startForward()
+                TimeUtils.setTimeout(fun () { Movement.stopForward(); Movement.startRight() }, 500)
+                TimeUtils.setTimeout(fun () { Movement.stopRight(); Movement.startLeft() }, 1000)
+                TimeUtils.setTimeout(fun () { Movement.stopLeft() }, 1500)
+            }
+        }
+    }
 
     override fun canAutoQueue(): Boolean = !inGame
 
@@ -80,13 +114,15 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         enemyBeds.clear()
         targetBed = null
         generator = null
+        ownBedGone = false
+        genSearchStart = 0L
         fighting = false
         stuckCount = 0
         collectUntilIron = DuckDueller.config?.bedwarsIron ?: 36
         BwHuman.newGame()     // this game's movement style
         MeleeBrain.newMatch() // and fighting style
-        go(Step.SCAN)
-        ChatUtils.info("Bed Wars: looking for the beds...")
+        go(Step.FIND_GEN)
+        ChatUtils.info("Bed Wars: finding our generator...")
         DebugLog.event("bedwars: game start at ${spawn}, health ${p.health}")
     }
 
@@ -186,6 +222,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
 
         when (step) {
+            Step.FIND_GEN -> findGenerator()
             Step.SCAN -> {
                 scan?.step()
                 if (scan?.done == true) {
@@ -227,18 +264,70 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             go(Step.TO_SHOP)
             return
         }
-        // stand where the iron drops (the generator)
-        if (generator == null) {
-            val item = BwWorld.nearestItem("ingotIron", Vec3(s.x + 0.5, s.y.toDouble(), s.z + 0.5), 25.0)
-            if (item != null) generator = BlockPos(item.posX, item.posY, item.posZ)
-        }
-        val g = generator
+        // stand on the generator (saved at the start of the game)
+        val g = generator ?: generatorFromItems(s)
         if (g == null) {
             BwHuman.idle(safeAround())
             return
         }
         Navigator.goTo(g, 0.6, false)
-        if (Navigator.tick() == Navigator.Status.ARRIVED) BwHuman.idle(safeAround()) // look around while it piles up
+        if (Navigator.tick() == Navigator.Status.ARRIVED) {
+            // mostly face the middle (where enemies come from), with the odd look around
+            if (RandomUtils.randomIntInRange(0, 99) < 3) BwHuman.idle(safeAround()) else lookAtMid(2f)
+        }
+    }
+
+    private fun resources(): Int = BwWorld.count("ingotIron") + BwWorld.count("ingotGold")
+
+    /** Where the map's middle is: Hypixel maps are built around (0, 0) and every base faces it. */
+    private fun lookAtMid(maxStep: Float = 8f) {
+        val p = mc.thePlayer ?: return
+        BwAim.lookAt(Vec3(0.0, p.posY + p.eyeHeight, 0.0), maxStep)
+    }
+
+    /**
+     * Like the reference bot: the generator is behind the spawn, on the side away from the middle. Face the
+     * middle and walk backwards until iron or gold gets picked up, and save that spot as our generator.
+     */
+    private fun findGenerator() {
+        val now = System.currentTimeMillis()
+        if (genSearchStart == 0L) {
+            genSearchStart = now
+            resourcesAtStart = resources()
+        }
+        lookAtMid()
+        if (resources() > resourcesAtStart) {
+            Movement.stopBackward()
+            generator = BwWorld.feet()
+            ChatUtils.info("Bed Wars: generator saved at ${generator!!.x}, ${generator!!.y}, ${generator!!.z}")
+            DebugLog.event("bedwars: generator at $generator (picked up resources)")
+            go(Step.SCAN)
+            return
+        }
+        // never back off an edge
+        val back = BwWorld.feet().offset(mc.thePlayer.horizontalFacing.opposite)
+        if (!BwWorld.solid(back.down()) && !BwWorld.solid(back.down(2))) {
+            Movement.stopBackward()
+            DebugLog.event("bedwars: edge behind us while finding the generator")
+            genSearchStart = now - 8000 // give up walking: use the dropped items
+        }
+        if (now - genSearchStart > 8000) {
+            Movement.stopBackward()
+            generator = generatorFromItems(spawn ?: BwWorld.feet())
+            DebugLog.event("bedwars: generator from dropped items: $generator")
+            go(Step.SCAN)
+            return
+        }
+        if (now - genSearchStart > RandomUtils.randomIntInRange(250, 400)) Movement.startBackward()
+    }
+
+    /** Fallback: where iron / gold ingots lie on the ground near our base. */
+    private fun generatorFromItems(near: BlockPos): BlockPos? {
+        val v = Vec3(near.x + 0.5, near.y.toDouble(), near.z + 0.5)
+        val item = BwWorld.nearestItem("ingotIron", v, 25.0) ?: BwWorld.nearestItem("ingotGold", v, 25.0) ?: return null
+        val g = BlockPos(item.posX, item.posY, item.posZ)
+        if (generator == null) generator = g
+        return g
     }
 
     /** Ground all around us (a small step or hop can't drop us into the void). */
@@ -250,7 +339,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private fun toShop() {
         val s = spawn ?: return
-        val villager = BwWorld.nearestShop(Vec3(s.x + 0.5, s.y.toDouble(), s.z + 0.5), 35.0)
+        val g = generator ?: s
+        val villager = BwWorld.itemShop(Vec3(g.x + 0.5, g.y.toDouble(), g.z + 0.5), 35.0)
         if (villager == null) {
             DebugLog.event("bedwars: no shopkeeper found, going without shopping")
             go(nextTarget())
@@ -284,8 +374,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // gold: iron armour (permanent) first, then golden apples to eat in fights
         Shop.Want("Iron Armor", "Armor", 0, 12) { wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Golden Apple", "Utility", 0, 3) { BwWorld.count("appleGold") >= 2 },
+        Shop.Want("Iron Sword", "Melee", 0, 7) { BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
         Shop.Want("Shears", "Tools", 20) { BwWorld.has("shears") },
-        Shop.Want("Wooden Axe", "Tools", 10) { BwWorld.has("hatchet") },
+        Shop.Want("Axe", "Tools", 10) { BwWorld.has("hatchet") },
         Shop.Want("Chainmail", "Armor", 24) { wearing("bootsChain") || wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 128 }
     )
