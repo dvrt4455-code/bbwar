@@ -244,68 +244,62 @@ object Navigator {
         }
 
         // ---- walking (or dropping down a ledge)
-        // just run (also along 1-wide bridges: crouch-walking there is slow and looks odd)
+        // Keys and camera are separate, like a player: the keys always push us toward where we're going
+        // (W/A/S/D picked from where we face right now), while the camera turns at its own pace. So we never
+        // stand still waiting for the camera, and never walk the wrong way while it turns.
         Movement.stopSneaking()
-        Movement.stopBackward()
         val narrow = DIRS.any { !BwWorld.solid(next.down().offset(it)) } || DIRS.any { !BwWorld.solid(f.down().offset(it)) }
         val cur = path[idx]
         val prevDir = if (idx > 0) BwWorld.stepToward(path[idx - 1], cur.x, cur.z) else null
         val cornerDist = sqrt((cur.x + 0.5 - p.posX) * (cur.x + 0.5 - p.posX) + (cur.z + 0.5 - p.posZ) * (cur.z + 0.5 - p.posZ))
-        // open ground: head straight for the furthest route point we can walk to in a straight line (no
-        // block-by-block zig-zag along a staircase-shaped route)
-        if (!narrow) {
-            val far = furthestStraight(f)
-            if (far != null) {
-                val yaw = Math.toDegrees(atan2(far.z + 0.5 - p.posZ, far.x + 0.5 - p.posX)).toFloat() - 90f
-                BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
-                Movement.clearLeftRight()
-                val farErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
-                if (farErr > 70f) { // a big turn: turn first, then run
-                    Movement.stopForward()
-                    Movement.stopSprinting()
-                    return Status.MOVING
-                }
-                Movement.startSprinting()
-                Movement.startForward()
-                if (p.onGround && dist > 4 && farErr < 15f && sqrt((far.x + 0.5 - p.posX) * (far.x + 0.5 - p.posX) + (far.z + 0.5 - p.posZ) * (far.z + 0.5 - p.posZ)) > 3.5 &&
-                    RandomUtils.randomIntInRange(0, 99) < 85) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
-                return Status.MOVING
-            }
+        // where to go: open ground -> the furthest route point in a straight line; a corner on a narrow path ->
+        // the middle of the corner block first; otherwise the next step (with centring on narrow paths)
+        val far = if (!narrow) furthestStraight(f) else null
+        val atCorner = far == null && prevDir != null && prevDir != dir && cornerDist > (if (narrow) 0.25 else 0.4)
+        val goal = far ?: if (atCorner) cur else next
+        var gx = goal.x + 0.5 - p.posX
+        var gz = goal.z + 0.5 - p.posZ
+        if (!atCorner && narrow && far == null) {
+            // aim along the bridge's centre line a little ahead (not at a point right under our feet)
+            gx = next.x + 0.5 + dir.frontOffsetX * 1.5 - p.posX
+            gz = next.z + 0.5 + dir.frontOffsetZ * 1.5 - p.posZ
         }
-        if (prevDir != null && prevDir != dir && cornerDist > (if (narrow) 0.22 else 0.35)) {
-            // a corner: get onto the middle of the corner block first, then turn (cutting it at a sprint is
-            // how you clip the obstacle you're going around, or walk off the edge of a bridge)
-            val yaw = Math.toDegrees(atan2(cur.z + 0.5 - p.posZ, cur.x + 0.5 - p.posX)).toFloat() - 90f
-            BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
-            Movement.stopSprinting()
-            Movement.clearLeftRight()
-            val err = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
-            if (err < (if (narrow) 35f else 70f)) Movement.startForward() else Movement.stopForward()
-            return Status.MOVING
-        }
-        // facing well off the way we're going (just turned a corner / finished a bridge): turn first (toward
-        // the next step), then walk (walking while turning around is how you step off a 1-wide bridge)
-        val headYaw = Math.toDegrees(atan2(next.z + 0.5 - p.posZ, next.x + 0.5 - p.posX)).toFloat() - 90f
-        val headErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(headYaw - p.rotationYaw))
-        if (headErr > (if (narrow) 35f else 70f)) {
-            BwAim.turnTo(headYaw, BwHuman.walkPitch(), 20f)
-            Movement.stopForward()
-            Movement.stopSprinting()
-            Movement.clearLeftRight()
-            return Status.MOVING
-        }
-        faceAhead(BwHuman.walkPitch())
-        Movement.startSprinting()
-        if (narrow) {
-            // stay on the centre line of the bridge
-            val side = if (dir.axis == EnumFacing.Axis.X) p.posZ - (next.z + 0.5) else p.posX - (next.x + 0.5)
-            if (abs(side) > 0.18) strafeToward(if (dir.axis == EnumFacing.Axis.Z) -side else 0.0, if (dir.axis == EnumFacing.Axis.X) -side else 0.0)
-            else Movement.clearLeftRight()
-        } else Movement.clearLeftRight()
-        // sprint-jump clear straight stretches: faster, like players move
-        if (!narrow && p.onGround && dist > 4 && headErr < 15f && straightAhead(3) && RandomUtils.randomIntInRange(0, 99) < 85) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
-        Movement.startForward()
+        // the camera looks where we're heading overall (the route ahead), not at the corner under our feet
+        val lookYaw = if (far != null) Math.toDegrees(atan2(gz, gx)).toFloat() - 90f
+                      else Math.toDegrees(atan2(next.z + 0.5 + dir.frontOffsetZ * 2.0 - p.posZ, next.x + 0.5 + dir.frontOffsetX * 2.0 - p.posX)).toFloat() - 90f
+        BwAim.turnTo(lookYaw, BwHuman.walkPitch(), 20f)
+        val forwardish = moveToward(gx, gz, !atCorner)
+        // sprint-jump clear straight stretches when we're facing the way we go
+        val gd = sqrt(gx * gx + gz * gz)
+        if (!narrow && forwardish && p.onGround && dist > 4 && gd > 3.5 && RandomUtils.randomIntInRange(0, 99) < 85)
+            Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         return Status.MOVING
+    }
+
+    /**
+     * Press the movement keys that best push us along this world direction, given where we face now.
+     * Returns true if that's (nearly) straight forward. Sprints only when going forward.
+     */
+    private fun moveToward(wx: Double, wz: Double, sprintOk: Boolean): Boolean {
+        val p = mc.thePlayer
+        val len = sqrt(wx * wx + wz * wz)
+        if (len < 0.05) {
+            Movement.stopForward(); Movement.stopBackward(); Movement.clearLeftRight()
+            return false
+        }
+        val yawR = Math.toRadians(p.rotationYaw.toDouble())
+        val fx = -Math.sin(yawR); val fz = Math.cos(yawR)   // forward
+        val lx = Math.cos(yawR); val lz = Math.sin(yawR)     // left
+        val f = (wx * fx + wz * fz) / len
+        val l = (wx * lx + wz * lz) / len
+        if (f > 0.38) { Movement.stopBackward(); Movement.startForward() }
+        else if (f < -0.38) { Movement.stopForward(); Movement.startBackward() }
+        else { Movement.stopForward(); Movement.stopBackward() }
+        if (l > 0.38) { Movement.stopRight(); Movement.startLeft() }
+        else if (l < -0.38) { Movement.stopLeft(); Movement.startRight() }
+        else Movement.clearLeftRight()
+        if (sprintOk && f > 0.85) Movement.startSprinting() else Movement.stopSprinting()
+        return f > 0.95
     }
 
     // ------------------------------------------------------------------ speed bridging

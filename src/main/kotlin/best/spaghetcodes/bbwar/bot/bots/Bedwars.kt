@@ -1316,7 +1316,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
         Mouse.startTracking()
-        Mouse.startLeftAC()
+        // click only when they're about in reach (swinging at someone 5 blocks away just looks silly)
+        if (dist <= 3.6f) Mouse.startLeftAC() else Mouse.stopLeftAC()
         val enemy0 = opponent()
         if (enemy0 != null && onBridge(enemy0)) {
             bridgeFight(enemy0, dist)
