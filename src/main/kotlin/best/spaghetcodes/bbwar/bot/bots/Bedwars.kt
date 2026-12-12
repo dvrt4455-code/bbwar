@@ -183,6 +183,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         generator = null
         ownBedGone = false
         chasing = false
+        guarding = false
         towering = false
         genSearchStart = 0L
         placed.clear()
@@ -217,13 +218,35 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (me.isOnSameTeam(e) || sameArmorColor(me, e)) continue
             // Hypixel's NPCs / hologram players: scrambled names and not in the tab list
             if (e.name.contains("§") || mc.netHandler?.getPlayerInfo(e.uniqueID) == null) continue
-            val d = me.getDistanceSqToEntity(e)
+            // the one that matters: close AND on about our level (reachable) beats one far above / below us
+            val dy = Math.abs(e.posY - me.posY)
+            val d = me.getDistanceSqToEntity(e) + (if (dy > 3) 400.0 + dy * dy * 4 else 0.0)
             if (d < bestD) {
                 bestD = d
                 best = e
             }
         }
         return best
+    }
+
+    /** Moving toward us (closing in), from their last-tick movement. */
+    private fun approaching(e: EntityPlayer): Boolean {
+        val p = mc.thePlayer
+        val vx = e.posX - e.prevPosX
+        val vz = e.posZ - e.prevPosZ
+        val tx = p.posX - e.posX
+        val tz = p.posZ - e.posZ
+        val len = Math.sqrt(tx * tx + tz * tz).coerceAtLeast(0.01)
+        return (vx * tx + vz * tz) / len > 0.08
+    }
+
+    /** Standing on a narrow line of blocks over the void (a bridge), not on an island. */
+    private fun onABridge(e: EntityPlayer): Boolean {
+        val below = BlockPos(e.posX, e.posY - 0.5, e.posZ)
+        if (!BwWorld.solid(below)) return false
+        var n = 0
+        for (dx in -1..1) for (dz in -1..1) if (BwWorld.solid(below.add(dx, 0, dz))) n++
+        return n <= 4
     }
 
     /** In Bed Wars each team wears its colour of leather armour: same colour = teammate. */
@@ -284,7 +307,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // fighting comes first when someone is close
         val enemy = opponent()
         val enemyDist = if (enemy != null) p.getDistanceToEntity(enemy) else 999f
-        val reachable = enemy != null && (abs(enemy.posY - p.posY) < 3.0 || p.hurtTime > 0)
+        val reachable = enemy != null && (abs(enemy.posY - p.posY) < 3.0 || (p.hurtTime > 0 && enemyDist < 4.5f))
         if (DuckDueller.config?.bedwarsFight != false && enemy != null && enemyDist < 6f && reachable && step != Step.SHOPPING) {
             if (!fighting) {
                 fighting = true
@@ -300,23 +323,42 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             return
         }
 
-        // someone at our base (going for our bed) while we're around: go get them. And anyone close on open
-        // ground we can just run at: go fight them instead of letting them walk up to us
+        // what to do about the enemy, in order:
+        //  being hit by someone right here (any level) -> fight back (the fight block above takes 6 blocks)
+        //  someone at our bed -> go get them
+        //  someone closing in on us, on our level -> meet them
+        //  someone close on open ground -> run at them
+        //  someone bridging over to our island while we're home -> wait where their bridge lands, knock them off
         if (DuckDueller.config?.bedwarsFight != false && enemy != null && step != Step.SHOPPING && step != Step.FIND_GEN) {
             val home = ownBed ?: generator
-            // at our bed (close to it, on about its level: someone going for it), not just "somewhere near"
             val atOurBed = home != null && !ownBedGone && enemy.getDistanceSq(home) < 10.0 * 10.0 &&
                 abs(enemy.posY - home.y) < 4 && p.getDistanceSq(home) < 40.0 * 40.0
-            val runnable = enemyDist < 16f && abs(enemy.posY - p.posY) < 2.5 && groundBetween(enemy)
+            val sameLevel = abs(enemy.posY - p.posY) < 2.5
+            val closingIn = enemyDist < 12f && sameLevel && approaching(enemy) && !Navigator.isBridging()
+            val runnable = enemyDist < 16f && sameLevel && groundBetween(enemy)
             val now2 = System.currentTimeMillis()
             if (!chasing) chaseStart = now2
             // a chase that isn't closing in for 10 s: let it go and get back to what we were doing
             val chaseOk = now2 - chaseStart < 10000 || enemyDist < 8f
-            if ((atOurBed || runnable) && chaseOk) {
-                if (!chasing) DebugLog.event("bedwars: going for ${enemy.name} (${if (atOurBed) "at our bed" else "close by"}, ${"%.1f".format(enemyDist)} blocks)")
+            if ((atOurBed || closingIn || runnable) && chaseOk) {
+                if (!chasing) DebugLog.event("bedwars: going for ${enemy.name} (${when {
+                    atOurBed -> "at our bed"; closingIn -> "coming at us"; else -> "close by" }}, ${"%.1f".format(enemyDist)} blocks)")
                 chasing = true
+                guarding = false
                 chase(enemy)
                 return
+            }
+            // home and someone's bridging over to us: guard where they'll land
+            val atHome = home != null && p.getDistanceSq(home) < 25.0 * 25.0 && (step == Step.COLLECT || step == Step.HOME || step == Step.TO_SHOP)
+            if (atHome && home != null && !ownBedGone && onABridge(enemy) && enemy.getDistanceSq(home) < 40.0 * 40.0 && approachingBase(enemy, home)) {
+                if (!guarding) DebugLog.event("bedwars: ${enemy.name} is bridging over to us, waiting where they'll land")
+                guarding = true
+                guard(enemy, home)
+                return
+            }
+            if (guarding) {
+                guarding = false
+                Navigator.stop()
             }
         }
         if (chasing) {
@@ -914,6 +956,44 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     private var chasing = false
+    private var guarding = false
+
+    /** Coming toward our base (their movement points at it). */
+    private fun approachingBase(e: EntityPlayer, home: BlockPos): Boolean {
+        val vx = e.posX - e.prevPosX
+        val vz = e.posZ - e.prevPosZ
+        val tx = home.x + 0.5 - e.posX
+        val tz = home.z + 0.5 - e.posZ
+        val len = Math.sqrt(tx * tx + tz * tz).coerceAtLeast(0.01)
+        // bridging is slow: any movement our way counts; standing still on the bridge counts too
+        return (vx * tx + vz * tz) / len > -0.01
+    }
+
+    /**
+     * Stand at the edge of our island nearest to them (where their bridge will arrive), facing them, and let
+     * the fight start when they're in reach. Knocking someone off their own bridge is the easiest kill there is.
+     */
+    private fun guard(e: EntityPlayer, home: BlockPos) {
+        val p = mc.thePlayer
+        var best: BlockPos? = null
+        var bestD = Double.MAX_VALUE
+        for (dx in -14..14) for (dz in -14..14) for (dy in -2..2) {
+            val c = home.add(dx, dy, dz)
+            if (!BwWorld.standOn(c.down()) || BwWorld.solid(c) || BwWorld.solid(c.up())) continue
+            // part of the island (a few blocks of ground around), not someone else's bridge
+            var ground = 0
+            for (ax in -1..1) for (az in -1..1) if (BwWorld.solid(c.down().add(ax, 0, az))) ground++
+            if (ground < 6) continue
+            val d = e.getDistanceSq(c.x + 0.5, c.y.toDouble(), c.z + 0.5)
+            if (d < bestD) { bestD = d; best = c }
+        }
+        val spot = best ?: return
+        Navigator.goTo(spot, 0.8, false)
+        if (Navigator.tick() == Navigator.Status.ARRIVED) {
+            Movement.clearAll()
+            BwAim.lookAt(Vec3(e.posX, e.posY + e.eyeHeight * 0.9, e.posZ), 12f)
+        }
+    }
     private var chaseStart = 0L
 
     /** Run at them on open ground, or path (bridging if needed) to them. The fight takes over at ~6 blocks. */
