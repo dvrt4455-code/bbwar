@@ -1377,6 +1377,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         val hx = e.posX - p.posX
         val hz = e.posZ - p.posZ
+        if (hx * hx + hz * hz > 14.0 * 14.0) {
+            heightTarget = null // they ran off: not worth chasing at this height, back to the bed
+            Navigator.stop()
+            DebugLog.event("bedwars: ${e.name} got away, back to the plan")
+            return false
+        }
         if (hx * hx + hz * hz < 3.0 * 3.0) {
             heightTarget = null // right above them: the fight takes over (drop on them, hit them off)
             Navigator.stop()
@@ -1935,7 +1941,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (hasSide) {
                 if (!clutching) { clutching = true; DebugLog.event("bedwars: fell off, clutching") }
                 Movement.stopSprinting(); Movement.stopBackward(); Movement.clearLeftRight(); Movement.stopForward()
-                BwActions.placeAt(under)
+                BwActions.placeNow(under)
                 return true
             }
         }
@@ -1959,7 +1965,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         Movement.stopBackward()
         Movement.clearLeftRight()
         if (off < 50f) Movement.startForward() else Movement.stopForward()
-        BwActions.clickFace(g, face)
+        if (!BwActions.clickFace(g, face)) BwActions.placeNow(spot)
         return true
     }
 

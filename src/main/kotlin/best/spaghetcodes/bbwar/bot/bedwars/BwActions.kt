@@ -42,6 +42,36 @@ object BwActions {
 
     private var pillarBase: BlockPos? = null
 
+    /**
+     * Emergency place (clutching while falling): put a block at this spot against any solid neighbour, as long
+     * as we're already looking roughly at that face (within 35 degrees) - no waiting for the crosshair to land
+     * exactly on it, there's no time for that when falling.
+     */
+    fun placeNow(spot: BlockPos): Boolean {
+        val p = mc.thePlayer ?: return false
+        if (BwWorld.solid(spot)) return true
+        if (!BwWorld.holdBlocks()) return false
+        if (placeAt(spot)) return true
+        val look = p.getLook(1f)
+        for (f in PLACE_ORDER) {
+            val against = spot.offset(f)
+            if (!BwWorld.solid(against)) continue
+            val side = f.opposite
+            val hit = Vec3(against.x + 0.5 + side.frontOffsetX * 0.5, against.y + 0.5 + side.frontOffsetY * 0.5, against.z + 0.5 + side.frontOffsetZ * 0.5)
+            val eyes = BwWorld.eyes()
+            val d = eyes.distanceTo(hit)
+            if (d > 4.5) continue
+            val dir = Vec3((hit.xCoord - eyes.xCoord) / d, (hit.yCoord - eyes.yCoord) / d, (hit.zCoord - eyes.zCoord) / d)
+            val dot = look.xCoord * dir.xCoord + look.yCoord * dir.yCoord + look.zCoord * dir.zCoord
+            if (dot < Math.cos(Math.toRadians(35.0))) { BwAim.lookAt(hit, 45f); continue }
+            if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, hit)) {
+                p.swingItem()
+                return true
+            }
+        }
+        return false
+    }
+
     /** Tower straight up one block at a time (jump, place under our feet). Call every tick. */
     var pillarJumpAt = 0L
     fun pillarUp() {

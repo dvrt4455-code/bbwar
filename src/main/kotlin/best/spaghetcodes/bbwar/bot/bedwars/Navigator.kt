@@ -210,20 +210,31 @@ object Navigator {
             val speed = sqrt((p.posX - p.prevPosX) * (p.posX - p.prevPosX) + (p.posZ - p.prevPosZ) * (p.posZ - p.prevPosZ))
             val yawErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
             if (bridging) { bridging = false; bridgeDir = null; lastHeading = null }
-            if (!p.onGround) { Movement.clearLeftRight(); return Status.MOVING } // in the air: straight on, W and sprint as they are
+            if (!p.onGround) {
+                // in the air: straight on; once over the landing block, let go of W (and brake) so we don't
+                // fly past a narrow landing
+                Movement.clearLeftRight()
+                val landC = (next.x + 0.5) * dir.frontOffsetX + (next.z + 0.5) * dir.frontOffsetZ
+                if (along > landC - 0.35) {
+                    Movement.stopForward(); Movement.stopSprinting()
+                    if (along > landC) Movement.startBackward() else Movement.stopBackward()
+                }
+                return Status.MOVING
+            }
+            Movement.stopBackward()
             if (yawErr > 12f) {
                 Movement.stopForward(); Movement.stopBackward(); Movement.stopSprinting()
                 return Status.MOVING
             }
             // too slow and already at the edge: back up for a run-up, once, then commit to the jump
-            if (!gapCommitted && speed < 0.2 && along > edge - 0.9) runUp = true
+            if (!gapCommitted && gap - 1 >= 2 && speed < 0.2 && along > edge - 0.9) runUp = true
             if (runUp) {
                 Movement.stopForward(); Movement.stopSprinting(); Movement.startBackward()
                 if (along < edge - 1.8 || !BwWorld.solid(BwWorld.feet().down().offset(dir.opposite))) { runUp = false; gapCommitted = true }
                 return Status.MOVING
             }
             Movement.stopBackward()
-            Movement.startSprinting()
+            if (gap - 1 >= 2) Movement.startSprinting() else Movement.stopSprinting()
             Movement.startForward()
             if (along > edge - 0.25) {
                 gapCommitted = false
