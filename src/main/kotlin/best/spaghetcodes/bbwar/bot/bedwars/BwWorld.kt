@@ -28,6 +28,17 @@ object BwWorld {
         return b != Blocks.air && b.material.blocksMovement() && b != Blocks.bed
     }
 
+    /**
+     * A block you can stand on top of like a full block. Fences, walls, fence gates and panes are taller or
+     * thinner than they look (you can't jump onto a fence, you bump into it), so they don't count.
+     */
+    fun standOn(pos: BlockPos): Boolean {
+        if (!solid(pos)) return false
+        val b = block(pos)
+        return b !is net.minecraft.block.BlockFence && b !is net.minecraft.block.BlockWall &&
+            b !is net.minecraft.block.BlockFenceGate && b !is net.minecraft.block.BlockPane
+    }
+
     fun air(pos: BlockPos): Boolean = !block(pos).material.blocksMovement()
 
     fun isBed(pos: BlockPos): Boolean = block(pos) == Blocks.bed

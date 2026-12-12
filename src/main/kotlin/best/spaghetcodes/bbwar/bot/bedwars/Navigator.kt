@@ -222,8 +222,9 @@ object Navigator {
         val cur = path[idx]
         val prevDir = if (idx > 0) BwWorld.stepToward(path[idx - 1], cur.x, cur.z) else null
         val cornerDist = sqrt((cur.x + 0.5 - p.posX) * (cur.x + 0.5 - p.posX) + (cur.z + 0.5 - p.posZ) * (cur.z + 0.5 - p.posZ))
-        if (narrow && prevDir != null && prevDir != dir && cornerDist > 0.22) {
-            // a corner on a narrow bridge: get onto the middle of the corner block first, then turn
+        if (prevDir != null && prevDir != dir && cornerDist > (if (narrow) 0.22 else 0.35)) {
+            // a corner: get onto the middle of the corner block first, then turn (cutting it at a sprint is
+            // how you clip the obstacle you're going around, or walk off the edge of a bridge)
             val yaw = Math.toDegrees(atan2(cur.z + 0.5 - p.posZ, cur.x + 0.5 - p.posX)).toFloat() - 90f
             BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
             Movement.stopSprinting()
@@ -477,7 +478,23 @@ object Navigator {
         return !m.blocksMovement() && m != Material.lava && m != Material.fire
     }
 
-    private fun standable(pos: BlockPos): Boolean = BwWorld.solid(pos.down()) && passable(pos) && passable(pos.up())
+    private fun standable(pos: BlockPos): Boolean = BwWorld.standOn(pos.down()) && passable(pos) && passable(pos.up())
+
+    /** Ground next to this spot missing on some side (a drop right there): walking along edges is how you fall. */
+    private fun atEdge(pos: BlockPos): Boolean {
+        val g = pos.down()
+        for (d in DIRS) {
+            val n = g.offset(d)
+            if (!BwWorld.solid(n) && !BwWorld.solid(n.down()) && !BwWorld.solid(n.down(2))) return true
+        }
+        return false
+    }
+
+    /** Something to land on within a few blocks under this spot (falling there wouldn't be into the void). */
+    private fun safeBelow(pos: BlockPos): Boolean {
+        for (k in 1..5) if (BwWorld.solid(pos.down(k))) return true
+        return false
+    }
 
     private class Node(val pos: BlockPos, val g: Double, val f: Double, val parent: Node?, val dir: EnumFacing?, val bridged: Boolean)
 
@@ -536,7 +553,7 @@ object Navigator {
                             var clear = true
                             for (k in 1..g) {
                                 val m = cur.pos.offset(d, k)
-                                if (!passable(m) || !passable(m.up()) || !passable(m.up(2))) { clear = false; break }
+                                if (!passable(m) || !passable(m.up()) || !passable(m.up(2)) || !safeBelow(m)) { clear = false; break }
                             }
                             if (!clear) break
                             val land = cur.pos.offset(d, g + 1)
@@ -557,7 +574,7 @@ object Navigator {
                     }
                 }
                 if (to == null) continue
-                val g = cur.g + cost + turn
+                val g = cur.g + cost + turn + (if (!bridged && cost < 4.0 && atEdge(to)) 0.8 else 0.0)
                 val key = to.toLong()
                 if (g < (best[key] ?: Double.MAX_VALUE)) {
                     best[key] = g

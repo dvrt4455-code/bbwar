@@ -1102,20 +1102,23 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             }
             return false
         }
-        if (p.onGround || p.motionY > 0.1) return false
-        // anything to land on within a few blocks? then it's just a step down, not a fall
-        for (k in 1..4) if (BwWorld.solid(f.down(k))) return false
+        // only a real fall: going down, nothing to land on for a long way, just left solid ground
+        if (p.onGround || p.motionY > -0.15) return false
+        for (k in 1..6) if (BwWorld.solid(f.down(k))) return false
         val g = lastGround ?: return false
-        if (p.ticksExisted - lastGroundTick > 14 || BwWorld.blockCount() == 0) return false
+        if (p.ticksExisted - lastGroundTick > 10 || BwWorld.blockCount() == 0) return false
         if (!clutching) {
             clutching = true
-            DebugLog.event("bedwars: knocked off, clutching")
+            DebugLog.event("bedwars: fell off, clutching")
         }
-        // a block where our feet are going, against the last ground block (or next to it)
-        val spot = if (BwWorld.solid(f.down().offset(EnumFacing.NORTH)) || BwWorld.solid(f.down().offset(EnumFacing.SOUTH)) ||
-            BwWorld.solid(f.down().offset(EnumFacing.EAST)) || BwWorld.solid(f.down().offset(EnumFacing.WEST))) f.down()
-            else g.offset(nearestFace(g, f))
-        BwActions.placeAt(spot)
+        // a block against the side of the block we came off, on our side of it
+        val face = nearestFace(g, f)
+        val spot = g.offset(face)
+        if (BwWorld.solid(spot)) return false
+        BwWorld.holdBlocks()
+        val hit = net.minecraft.util.Vec3(g.x + 0.5 + face.frontOffsetX * 0.5, g.y + 0.5, g.z + 0.5 + face.frontOffsetZ * 0.5)
+        BwAim.lookAt(hit, 45f)
+        BwActions.clickFace(g, face)
         return true
     }
 
