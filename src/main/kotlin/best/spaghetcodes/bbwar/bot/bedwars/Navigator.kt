@@ -306,7 +306,7 @@ object Navigator {
         val forwardish = moveToward(gx, gz, !atCorner)
         // sprint-jump clear straight stretches when we're facing the way we go
         val gd = sqrt(gx * gx + gz * gz)
-        if (!narrow && forwardish && p.onGround && dist > 4 && gd > 3.5 && RandomUtils.randomIntInRange(0, 99) < 85)
+        if (!narrow && forwardish && p.onGround && dist > 4 && gd > 3.5 && landingSafe(gx / gd, gz / gd) && RandomUtils.randomIntInRange(0, 99) < 85)
             Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         return Status.MOVING
     }
@@ -376,8 +376,10 @@ object Navigator {
         else Movement.clearLeftRight()
         // never walk into the void: if there's no ground (within 7 blocks down) just ahead of where these
         // keys take us, sneak (sneaking can't walk off an edge) until the route says otherwise
-        val ax = p.posX + wx / len * 0.55
-        val az = p.posZ + wz / len * 0.55
+        val spd = sqrt((p.posX - p.prevPosX) * (p.posX - p.prevPosX) + (p.posZ - p.prevPosZ) * (p.posZ - p.prevPosZ))
+        val ahead = 0.55 + spd * 3
+        val ax = p.posX + wx / len * ahead
+        val az = p.posZ + wz / len * ahead
         var ground = false
         for (k in 0..7) if (BwWorld.solid(BlockPos(ax, p.posY - 0.5 - k, az))) { ground = true; break }
         if (!ground && p.onGround) {
@@ -630,6 +632,21 @@ object Navigator {
         return true
     }
 
+    /** Ground (at most a block lower) all along the next 4.5 blocks this way: a sprint-jump lands safely. */
+    private fun landingSafe(ux: Double, uz: Double): Boolean {
+        val p = mc.thePlayer
+        var d = 0.5
+        while (d <= 4.5) {
+            val x = p.posX + ux * d
+            val z = p.posZ + uz * d
+            val b = BlockPos(x, p.posY - 0.5, z)
+            if (!BwWorld.solid(b) && !BwWorld.solid(b.down())) return false
+            if (BwWorld.solid(b.up()) || BwWorld.solid(b.up(2))) return false
+            d += 0.5
+        }
+        return true
+    }
+
     /** The next few path steps go the same way on plain ground (safe to sprint-jump). */
     private fun straightAhead(n: Int): Boolean {
         if (idx + n >= path.size) return false
@@ -781,7 +798,7 @@ object Navigator {
                                 if (!safeBelow(m)) overVoid = true
                             }
                             if (!clear) break
-                            if (overVoid && !runUp) break
+                            if (overVoid && (!runUp || g > 1)) break // over the void only a 1-block gap
                             val risk = if (overVoid) 1.2 else 0.0
                             val land = cur.pos.offset(d, g + 1)
                             if (standable(land) && passable(land.up(2))) { to = land; cost = 1.6 + g + risk; break }
