@@ -13,6 +13,7 @@ import best.spaghetcodes.bbwar.utils.RandomUtils
 import best.spaghetcodes.bbwar.utils.TimeUtils
 import best.spaghetcodes.bbwar.bot.bedwars.BwWorld
 import best.spaghetcodes.bbwar.bot.bedwars.Navigator
+import best.spaghetcodes.bbwar.bot.bedwars.BwScoreboard
 import best.spaghetcodes.bbwar.bot.bedwars.Shop
 import best.spaghetcodes.bbwar.bot.player.Mouse
 import best.spaghetcodes.bbwar.bot.player.Movement
@@ -182,6 +183,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         enemyBases.clear()
         seenBeds.clear()
         goneBeds.clear()
+        BwScoreboard.reset()
         huntBase = 0
         repositionTo = null
         targetBed = null
@@ -228,7 +230,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (armorColor(e) == null) continue // shopkeepers and other NPCs wear no team armour
             // the one that matters: close AND on about our level (reachable) beats one far above / below us
             val dy = Math.abs(e.posY - me.posY)
-            val d = me.getDistanceSqToEntity(e) + (if (dy > 3) 400.0 + dy * dy * 4 else 0.0)
+            var d = me.getDistanceSqToEntity(e) + (if (dy > 3) 400.0 + dy * dy * 4 else 0.0)
+            // their bed is gone: a kill is a FINAL kill, go for them first
+            if (BwScoreboard.teamOf(e) in BwScoreboard.bedlessCodes()) d -= 1500.0
             if (d < bestD) {
                 bestD = d
                 best = e
@@ -289,6 +293,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // a respawn can reset the duels state tracking: we're still in this game
         if (StateManager.state != StateManager.States.PLAYING) StateManager.state = StateManager.States.PLAYING
         forceOpponent(findOpponent())
+        // the sidebar: which teams still have a bed; and whose bed is whose (their players hang around it)
+        BwScoreboard.update()
+        if (p.ticksExisted % 20 == 0) for (e in mc.theWorld.playerEntities) {
+            if (e === p || sameArmorColor(p, e) || armorColor(e) == null) continue
+            for (b in enemyBases) if (e.getDistanceSq(b) < 18.0 * 18.0) BwScoreboard.vote(b, e)
+        }
 
         // dead: Bed Wars makes you a flying spectator until you respawn
         val dead = p.capabilities.allowFlying || p.isSpectator
@@ -975,6 +985,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     /** Next enemy bed that's still standing, or hunt players. */
     private fun nextTarget(): Step {
         val s = spawn
+        for (b in enemyBeds) if (BwScoreboard.bedGone(b)) goneBeds.add(b) // the sidebar says it's broken
         enemyBeds.removeAll { it in goneBeds }
         targetBed = if (s != null) enemyBeds.minByOrNull { Navigator.distTo(it) } else enemyBeds.firstOrNull()
         return if (targetBed != null) Step.TO_BED else Step.HUNT
@@ -1000,6 +1011,20 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         // a bed we SAW that's gone now (someone else broke it): next one. A guess we can't see is NOT gone:
         // it may just be covered by its defence (we find out when we get there and dig)
+        if (BwScoreboard.bedGone(bed)) {
+            DebugLog.event("bedwars: the scoreboard says the bed at $bed is gone, next target")
+            goneBeds.add(bed)
+            Navigator.stealth = false
+            go(nextTarget())
+            return
+        }
+        // sneak the last stretch to their bed: the name tag can't be seen through blocks and is harder to spot
+        val nearEnemy = opponent()?.let { it.getDistanceToEntity(mc.thePlayer) < 10f } ?: false
+        val sneakNow = Navigator.distTo(bed) < 25 && !nearEnemy
+        if (sneakNow != Navigator.stealth) {
+            Navigator.stealth = sneakNow
+            if (sneakNow) DebugLog.event("bedwars: close to their bed, sneaking in (name tag hidden)")
+        }
         if (bed in seenBeds && mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed)) {
             ChatUtils.info("Bed Wars: that bed is gone already")
             goneBeds.add(bed)
@@ -1202,7 +1227,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 Navigator.stop()
                 return
             }
-            val base = enemyBases[huntBase % enemyBases.size]
+            // bases of teams with no bed but players left first (final kills), skip teams that are out
+            val bedless = BwScoreboard.bedlessCodes()
+            val finals = enemyBases.filter { BwScoreboard.bedTeam(it) in bedless }
+            val live = enemyBases.filter { val c = BwScoreboard.bedTeam(it); c == null || BwScoreboard.teams[c]?.state != BwScoreboard.State.OUT }
+            val pool = if (finals.isNotEmpty()) finals else if (live.isNotEmpty()) live else enemyBases
+            val base = pool[huntBase % pool.size]
             Navigator.goTo(base, 4.0, true)
             when (Navigator.tick()) {
                 Navigator.Status.ARRIVED, Navigator.Status.STUCK -> huntBase++
@@ -1655,7 +1685,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (p.onGround || p.motionY > -0.15) return false
         for (k in 1..6) if (BwWorld.solid(f.down(k))) return false
         val g = lastGround ?: return false
-        if (p.ticksExisted - lastGroundTick > 10 || BwWorld.blockCount() == 0) return false
+        // (25 ticks: a jump that comes up short spends ~10 ticks going up before it falls)
+        if (p.ticksExisted - lastGroundTick > 25 || BwWorld.blockCount() == 0) return false
+        val hx = p.posX - (g.x + 0.5)
+        val hz = p.posZ - (g.z + 0.5)
+        if (hx * hx + hz * hz > 3.5 * 3.5 || p.posY < g.y - 3) return false // too far to reach back
         if (!clutching) {
             clutching = true
             DebugLog.event("bedwars: fell off, clutching")
@@ -1721,5 +1755,6 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         step = s
         if (s == Step.TO_BED) stuckCount = 0
         if (s != Step.TO_BED) towering = false
+        if (s != Step.TO_BED && s != Step.BREAK_BED) Navigator.stealth = false
     }
 }

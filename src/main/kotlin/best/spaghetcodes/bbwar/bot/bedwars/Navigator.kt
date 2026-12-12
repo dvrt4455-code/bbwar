@@ -210,7 +210,7 @@ object Navigator {
             val speed = sqrt((p.posX - p.prevPosX) * (p.posX - p.prevPosX) + (p.posZ - p.prevPosZ) * (p.posZ - p.prevPosZ))
             val yawErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
             if (bridging) { bridging = false; bridgeDir = null; lastHeading = null }
-            if (!p.onGround) return Status.MOVING // in the air: keep W and sprint as they are
+            if (!p.onGround) { Movement.clearLeftRight(); return Status.MOVING } // in the air: straight on, W and sprint as they are
             if (yawErr > 12f) {
                 Movement.stopForward(); Movement.stopBackward(); Movement.stopSprinting()
                 return Status.MOVING
@@ -285,7 +285,7 @@ object Navigator {
         // Keys and camera are separate, like a player: the keys always push us toward where we're going
         // (W/A/S/D picked from where we face right now), while the camera turns at its own pace. So we never
         // stand still waiting for the camera, and never walk the wrong way while it turns.
-        Movement.stopSneaking()
+        if (stealth) Movement.startSneaking() else if (!edgeSneak) Movement.stopSneaking()
         val narrow = DIRS.any { !BwWorld.solid(next.down().offset(it)) } || DIRS.any { !BwWorld.solid(f.down().offset(it)) }
         val cur = path[idx]
         val prevDir = if (idx > 0) BwWorld.stepToward(path[idx - 1], cur.x, cur.z) else null
@@ -303,7 +303,23 @@ object Navigator {
         val view = if (far != null) carrot else pursuit(p.posX, p.posZ, 3.0)
         val lookYaw = Math.toDegrees(atan2(view[1] - p.posZ, view[0] - p.posX)).toFloat() - 90f
         BwAim.turnTo(lookYaw, BwHuman.walkPitch(), 20f)
-        val forwardish = moveToward(gx, gz, !atCorner)
+        // walked into something (a 1-block step the smoothed line cut across): jump it if there's room above;
+        // still blocked after a moment: steer at the next step's centre instead of the smoothed line
+        var mx = gx
+        var mz = gz
+        if (p.isCollidedHorizontally && p.onGround) {
+            if (bumpSince == 0L) bumpSince = now
+            val ux = gx / sqrt(gx * gx + gz * gz).coerceAtLeast(0.01)
+            val uz = gz / sqrt(gx * gx + gz * gz).coerceAtLeast(0.01)
+            val front = BlockPos(p.posX + ux * 0.7, p.posY + 0.5, p.posZ + uz * 0.7)
+            if (BwWorld.solid(front) && passable(front.up()) && passable(front.up(2)) && passable(f.up(2)))
+                Movement.singleJump(RandomUtils.randomIntInRange(90, 140))
+            if (now - bumpSince > 700) {
+                mx = next.x + 0.5 - p.posX
+                mz = next.z + 0.5 - p.posZ
+            }
+        } else if (p.onGround) bumpSince = 0L
+        val forwardish = moveToward(mx, mz, !atCorner && !stealth)
         // sprint-jump clear straight stretches when we're facing the way we go
         val gd = sqrt(gx * gx + gz * gz)
         if (!narrow && forwardish && p.onGround && dist > 4 && gd > 3.5 && landingSafe(gx / gd, gz / gd) && RandomUtils.randomIntInRange(0, 99) < 85)
@@ -388,7 +404,7 @@ object Navigator {
             Movement.startSneaking(); Movement.stopSprinting()
             return false
         }
-        if (edgeSneak) { edgeSneak = false; Movement.stopSneaking() }
+        if (edgeSneak) { edgeSneak = false; if (!stealth) Movement.stopSneaking() }
         if (sprintOk && f > 0.85) Movement.startSprinting() else Movement.stopSprinting()
         return f > 0.95
     }
@@ -406,6 +422,9 @@ object Navigator {
     private var placedCount = 0
 
     private var pillarLogAt = 0L
+    /** Sneak while walking (close to an enemy bed: name tag hidden). */
+    var stealth = false
+    private var bumpSince = 0L
     private var edgeSneak = false
     private var runUp = false
     private var gapCommitted = false
@@ -804,7 +823,6 @@ object Navigator {
                             if (standable(land) && passable(land.up(2))) { to = land; cost = 1.6 + g + risk; break }
                             // landing a block lower is fine; a block higher only over a 1-gap
                             if (standable(land.down()) && passable(land.up())) { to = land.down(); cost = 1.8 + g + risk; break }
-                            if (g == 1 && standable(land.up()) && passable(land.up(3)) && !overVoid) { to = land.up(); cost = 2.6; break }
                         }
                     }
                     // nothing below: bridge across at this level
