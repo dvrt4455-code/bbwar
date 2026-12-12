@@ -78,14 +78,15 @@ object DebugLog {
         synchronized(lock) { buf.append(line).append('\n') }
     }
 
-    fun tick(me: EntityPlayer, opp: EntityPlayer, distance: Float, combo: Int, opponentCombo: Int, dyaw: Float, dpitch: Float) {
+    fun tick(me: EntityPlayer, opp: EntityPlayer?, distance: Float, combo: Int, opponentCombo: Int, dyaw: Float, dpitch: Float) {
         if (file == null || !on()) return
         val gs = DuckDueller.mc.gameSettings
         fun k(down: Boolean, c: String) = if (down) c else "-"
         val held = (me.heldItem?.unlocalizedName ?: "none").removePrefix("item.")
-        val oppHeld = (opp.heldItem?.unlocalizedName ?: "none").removePrefix("item.")
+        val oppHeld = (opp?.heldItem?.unlocalizedName ?: "none").removePrefix("item.")
         val line = StringBuilder()
         line.append(stamp())
+        line.append(" pos=").append(String.format("%.2f,%.2f,%.2f", me.posX, me.posY, me.posZ)).append(if (me.onGround) "g" else "a")
         line.append(" d=").append(String.format("%.2f", distance))
         line.append(" held=").append(held)
         line.append(" opp=").append(oppHeld)
@@ -98,7 +99,7 @@ object DebugLog {
         line.append(" pitch=").append(String.format("%.1f", me.rotationPitch))
         line.append(" err=").append(String.format("%.1f", Mouse.aimError))
         line.append(" hook=").append(if (me.fishEntity != null) "out" else "none")
-        line.append(" hp=").append(String.format("%.0f/%.0f", me.health, opp.health))
+        line.append(" hp=").append(String.format("%.0f/%.0f", me.health, opp?.health ?: 0f))
         line.append(" combo=").append(combo).append("/").append(opponentCombo)
         synchronized(lock) {
             buf.append(line).append('\n')

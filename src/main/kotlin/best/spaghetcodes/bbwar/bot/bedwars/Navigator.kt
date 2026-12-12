@@ -108,6 +108,12 @@ object Navigator {
             return Status.STUCK
         }
 
+        // in the air from a build-up jump: hold still (no keys) until we land on the new block
+        if (!p.onGround && now - BwActions.pillarJumpAt < 900) {
+            Movement.stopForward(); Movement.stopBackward(); Movement.clearLeftRight(); Movement.stopSprinting()
+            BwActions.pillarUp()
+            return Status.MOVING
+        }
         val f = BwWorld.feet()
         // hanging past the edge mid-bridge (our feet are over the next, not yet placed, block): finish placing
         // it, whatever the path-tracking thinks
@@ -368,6 +374,19 @@ object Navigator {
         if (l > 0.38) { Movement.stopRight(); Movement.startLeft() }
         else if (l < -0.38) { Movement.stopLeft(); Movement.startRight() }
         else Movement.clearLeftRight()
+        // never walk into the void: if there's no ground (within 7 blocks down) just ahead of where these
+        // keys take us, sneak (sneaking can't walk off an edge) until the route says otherwise
+        val ax = p.posX + wx / len * 0.55
+        val az = p.posZ + wz / len * 0.55
+        var ground = false
+        for (k in 0..7) if (BwWorld.solid(BlockPos(ax, p.posY - 0.5 - k, az))) { ground = true; break }
+        if (!ground && p.onGround) {
+            if (!edgeSneak) DebugLog.event("bedwars nav: void just ahead, sneaking")
+            edgeSneak = true
+            Movement.startSneaking(); Movement.stopSprinting()
+            return false
+        }
+        if (edgeSneak) { edgeSneak = false; Movement.stopSneaking() }
         if (sprintOk && f > 0.85) Movement.startSprinting() else Movement.stopSprinting()
         return f > 0.95
     }
@@ -385,6 +404,7 @@ object Navigator {
     private var placedCount = 0
 
     private var pillarLogAt = 0L
+    private var edgeSneak = false
     private var runUp = false
     private var gapCommitted = false
 
@@ -716,7 +736,11 @@ object Navigator {
             if (ch < closestH) { closestH = ch; closest = cur }
 
             // build straight up one block (jump + place under us): costs a block and some time
-            if (bridge && cur.pos.y < t.y + 12 && passable(cur.pos.up(2)) && passable(cur.pos.up(3))) {
+            // only near the target (to get up to a bed or a ledge), and only from a real block or a pillar
+            // we're already building: building up far away just wastes time and gets us knocked off
+            val nearT = (cur.pos.x - t.x) * (cur.pos.x - t.x) + (cur.pos.z - t.z) * (cur.pos.z - t.z) <= 10 * 10
+            val realBase = BwWorld.solid(cur.pos.down()) || cur.parent?.pos == cur.pos.down()
+            if (bridge && nearT && realBase && cur.pos.y < t.y + 3 && passable(cur.pos.up(2)) && passable(cur.pos.up(3))) {
                 val up = cur.pos.up()
                 val key = up.toLong()
                 val g = cur.g + 3.5

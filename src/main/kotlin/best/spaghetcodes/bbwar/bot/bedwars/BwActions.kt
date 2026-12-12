@@ -43,6 +43,7 @@ object BwActions {
     private var pillarBase: BlockPos? = null
 
     /** Tower straight up one block at a time (jump, place under our feet). Call every tick. */
+    var pillarJumpAt = 0L
     fun pillarUp() {
         val p = mc.thePlayer ?: return
         if (!BwWorld.holdBlocks()) return
@@ -75,6 +76,7 @@ object BwActions {
             BwAim.turnTo(p.rotationYaw, 88f, 40f)
             if (p.rotationPitch < 80f) return
             pillarBase = BwWorld.feet()
+            pillarJumpAt = System.currentTimeMillis()
             M.singleJump(RandomUtils.randomIntInRange(90, 140))
             return
         }
