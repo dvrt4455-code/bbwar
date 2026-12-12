@@ -337,29 +337,82 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         return true
     }
 
+    private var shopTripStart = 0L
+    private var blockedSince = 0L
+    private var sidestepUntil = 0L
+    private var sidestepLeft = false
+
+    /**
+     * Walk to the item shop the way the reference bot does: look at the shopkeeper and sprint straight at it,
+     * hopping over anything low. No mining (the map can't be broken) and no L-shaped path. If something
+     * taller blocks the way, sidestep for a moment; near an edge, sneak so we can't walk off the island.
+     */
     private fun toShop() {
         val s = spawn ?: return
+        val p = mc.thePlayer
+        val now = System.currentTimeMillis()
         val g = generator ?: s
-        val villager = BwWorld.itemShop(Vec3(g.x + 0.5, g.y.toDouble(), g.z + 0.5), 35.0)
-        if (villager == null) {
-            DebugLog.event("bedwars: no shopkeeper found, going without shopping")
+        val keeper = BwWorld.itemShop(Vec3(g.x + 0.5, g.y.toDouble(), g.z + 0.5), 35.0)
+        if (keeper == null) {
+            DebugLog.event("bedwars: no item shop found, going without shopping")
             go(nextTarget())
             return
         }
-        val v = BlockPos(villager.posX, villager.posY, villager.posZ)
-        if (mc.thePlayer.getDistanceToEntity(villager) <= 2.8f) {
+        if (shopTripStart == 0L) {
+            shopTripStart = now
+            blockedSince = 0L
             Navigator.stop()
-            Shop.start(shoppingList(), villager)
+            DebugLog.event("bedwars: walking to the item shop (${"%.1f".format(p.getDistanceToEntity(keeper))} blocks)")
+        }
+        val dist = p.getDistanceToEntity(keeper)
+        // close enough to right-click it (the shop keeps clicking until it opens)
+        if (dist <= 3.2f || (now - shopTripStart > 12000 && dist <= 5f)) {
+            shopTripStart = 0L
+            Movement.clearAll()
+            Shop.start(shoppingList(), keeper)
             go(Step.SHOPPING)
             return
         }
-        Navigator.goTo(v, 2.2, false)
-        if (Navigator.tick() == Navigator.Status.STUCK) {
-            // can't walk there (e.g. it's past a gap): just shop from as close as we got, or go without
-            if (mc.thePlayer.getDistanceToEntity(villager) <= 4.0f) {
-                Shop.start(shoppingList(), villager)
-                go(Step.SHOPPING)
-            } else go(nextTarget())
+        if (now - shopTripStart > 12000) {
+            shopTripStart = 0L
+            Movement.clearAll()
+            DebugLog.event("bedwars: couldn't reach the item shop (${"%.1f".format(dist)} blocks away)")
+            go(nextTarget())
+            return
+        }
+
+        BwAim.lookAt(Vec3(keeper.posX, keeper.posY + keeper.eyeHeight, keeper.posZ), 25f)
+        val f = BwWorld.feet()
+        val ahead = f.offset(p.horizontalFacing)
+
+        // edge ahead: sneak (sneaking can't walk off an edge)
+        val edge = !BwWorld.solid(ahead.down()) && !BwWorld.solid(ahead.down(2))
+        if (edge) {
+            Movement.stopSprinting()
+            Movement.startSneaking()
+        } else {
+            Movement.stopSneaking()
+            Movement.startSprinting()
+        }
+        Movement.startForward()
+
+        // something in the way: hop a 1-block step, sidestep anything taller
+        val blocked = BwWorld.solid(ahead) || BwWorld.solid(ahead.up())
+        if (blocked) {
+            if (blockedSince == 0L) blockedSince = now
+            if (p.onGround && !BwWorld.solid(ahead.up()) && !BwWorld.solid(ahead.up(2))) Movement.singleJump(RandomUtils.randomIntInRange(120, 180))
+            if (now - blockedSince > 700 && now > sidestepUntil) {
+                sidestepLeft = !sidestepLeft
+                sidestepUntil = now + RandomUtils.randomIntInRange(500, 800)
+                DebugLog.event("bedwars: blocked on the way to the shop, sidestepping ${if (sidestepLeft) "left" else "right"}")
+            }
+        } else {
+            blockedSince = 0L
+        }
+        if (now < sidestepUntil && !edge) {
+            if (sidestepLeft) { Movement.stopRight(); Movement.startLeft() } else { Movement.stopLeft(); Movement.startRight() }
+        } else {
+            Movement.clearLeftRight()
         }
     }
 
@@ -541,6 +594,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private fun go(s: Step) {
         if (s != step) DebugLog.event("bedwars: $step -> $s")
+        if (s == Step.TO_SHOP) shopTripStart = 0L
         step = s
         if (s == Step.TO_BED) stuckCount = 0
     }
