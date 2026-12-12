@@ -28,6 +28,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.item.ItemArmor
 import net.minecraft.util.BlockPos
+import net.minecraft.util.EnumFacing
 import net.minecraft.util.Vec3
 
 /**
@@ -275,6 +276,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             collectUntilIron = DuckDueller.config?.bedwarsRespawnIron ?: 12
             go(Step.COLLECT)
         }
+
+        // knocked off a bridge: clutch before anything else
+        if (clutch()) return
 
         // fighting comes first when someone is close
         val enemy = opponent()
@@ -963,6 +967,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
         Mouse.startTracking()
         Mouse.startLeftAC()
+        val enemy0 = opponent()
+        if (enemy0 != null && onBridge(enemy0)) {
+            bridgeFight(enemy0, dist)
+            return
+        }
         // careful near edges: sneak there so knockback / walking doesn't drop us into the void
         val f = BwWorld.feet()
         val edge = listOf(f.north(), f.south(), f.east(), f.west()).any { !BwWorld.solid(it.down()) }
@@ -987,6 +996,104 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         } else {
             Movement.clearLeftRight()
         }
+    }
+
+    /**
+     * On a narrow bridge (no ground beside us across the line to them) the fight is different: there's no room
+     * to strafe and any sideways step is a fall.
+     */
+    private fun onBridge(e: EntityPlayer): Boolean {
+        val p = mc.thePlayer
+        val f = BwWorld.feet()
+        if (!BwWorld.solid(f.down())) return false
+        val alongX = Math.abs(e.posX - p.posX) >= Math.abs(e.posZ - p.posZ)
+        val sideA = if (alongX) f.down().north() else f.down().east()
+        val sideB = if (alongX) f.down().south() else f.down().west()
+        return !BwWorld.solid(sideA) && !BwWorld.solid(sideB)
+    }
+
+    /**
+     * Bridge fighting: face along the bridge, no strafing, stay on its centre line. Sprint and w-tap to hit
+     * them back off it (that's how bridge fights are won), but don't charge so far that we run off the end.
+     * If our side behind us is a drop, stand our ground instead of backing off. Knocked off: clutch (block
+     * under our feet), handled every tick in [clutch].
+     */
+    private fun bridgeFight(e: EntityPlayer, dist: Float) {
+        val p = mc.thePlayer
+        val f = BwWorld.feet()
+        Movement.stopSneaking()
+        val alongX = Math.abs(e.posX - p.posX) >= Math.abs(e.posZ - p.posZ)
+        // stay on the middle of the bridge (they knock us sideways, we step back onto the line)
+        val side = if (alongX) p.posZ - (f.z + 0.5) else p.posX - (f.x + 0.5)
+        if (Math.abs(side) > 0.15) {
+            strafeTo(if (alongX) 0.0 else -side, if (alongX) -side else 0.0)
+        } else Movement.clearLeftRight()
+        // where is ground: in front (toward them) and behind?
+        val toward = if (alongX) (if (e.posX > p.posX) EnumFacing.EAST else EnumFacing.WEST)
+                     else (if (e.posZ > p.posZ) EnumFacing.SOUTH else EnumFacing.NORTH)
+        val groundAhead = BwWorld.solid(f.down().offset(toward))
+        if (!groundAhead) {
+            // the bridge ends in front of us (they're past a gap / we're at the tip): don't walk off
+            Movement.stopForward()
+            Movement.stopSprinting()
+            Movement.startSneaking()
+            return
+        }
+        Movement.startSprinting()
+        if (!tapping) {
+            if (dist > MeleeBrain.comboStopDist) Movement.startForward() else Movement.stopForward()
+        }
+    }
+
+    /** Press A or D to move toward a world-space direction (sideways relative to where we face). */
+    private fun strafeTo(wantX: Double, wantZ: Double) {
+        val yawR = Math.toRadians(mc.thePlayer.rotationYaw.toDouble())
+        if (wantX * Math.cos(yawR) + wantZ * Math.sin(yawR) > 0) { Movement.stopRight(); Movement.startLeft() }
+        else { Movement.stopLeft(); Movement.startRight() }
+    }
+
+    private var lastGround: BlockPos? = null
+    private var lastGroundTick = 0
+    private var clutching = false
+
+    /**
+     * Knocked (or slipped) off a bridge: put a block under our feet before we drop away, like a player
+     * clutching. Works against the block we were just standing on while it's still in reach.
+     */
+    private fun clutch(): Boolean {
+        val p = mc.thePlayer
+        val f = BwWorld.feet()
+        if (p.onGround && BwWorld.solid(f.down())) {
+            lastGround = f.down()
+            lastGroundTick = p.ticksExisted
+            if (clutching) {
+                clutching = false
+                DebugLog.event("bedwars: clutched")
+            }
+            return false
+        }
+        if (p.onGround || p.motionY > 0.1) return false
+        // anything to land on within a few blocks? then it's just a step down, not a fall
+        for (k in 1..4) if (BwWorld.solid(f.down(k))) return false
+        val g = lastGround ?: return false
+        if (p.ticksExisted - lastGroundTick > 14 || BwWorld.blockCount() == 0) return false
+        if (!clutching) {
+            clutching = true
+            DebugLog.event("bedwars: knocked off, clutching")
+        }
+        // a block where our feet are going, against the last ground block (or next to it)
+        val spot = if (BwWorld.solid(f.down().offset(EnumFacing.NORTH)) || BwWorld.solid(f.down().offset(EnumFacing.SOUTH)) ||
+            BwWorld.solid(f.down().offset(EnumFacing.EAST)) || BwWorld.solid(f.down().offset(EnumFacing.WEST))) f.down()
+            else g.offset(nearestFace(g, f))
+        BwActions.placeAt(spot)
+        return true
+    }
+
+    private fun nearestFace(g: BlockPos, f: BlockPos): EnumFacing {
+        val dx = f.x - g.x
+        val dz = f.z - g.z
+        return if (Math.abs(dx) >= Math.abs(dz)) (if (dx > 0) EnumFacing.EAST else EnumFacing.WEST)
+               else (if (dz > 0) EnumFacing.SOUTH else EnumFacing.NORTH)
     }
 
     private var tapping = false
