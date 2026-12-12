@@ -396,6 +396,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             Mouse.stopLeftAC()
         }
 
+        // above an enemy after building up: go over to them up here (not back down some other way)
+        if (!fighting && heightPlay()) return
+
         // at their bed: keep breaking it, or fight?
         if (step == Step.BREAK_BED && opponent() != null && commitToBed()) {
             if (fighting) stopFight()
@@ -406,7 +409,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // fighting comes first when someone is close
         val enemy = opponent()
         val enemyDist = if (enemy != null) p.getDistanceToEntity(enemy) else 999f
-        val reachable = enemy != null && (abs(enemy.posY - p.posY) < 3.0 || (p.hurtTime > 0 && enemyDist < 4.5f))
+        val reachable = enemy != null && (abs(enemy.posY - p.posY) < 3.0 || (p.hurtTime > 0 && enemyDist < 4.5f) ||
+            (p.posY - enemy.posY in 0.0..4.5 && enemyDist < 6f)) // above them: come down on them
         // a fight across a gap (they're on the far side, nobody can reach): don't stand at the edge waiting,
         // go to them (the route can jump a small gap or bridge), unless they hit us
         val nowF = System.currentTimeMillis()
@@ -467,7 +471,10 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             }
             // home and someone's bridging over to us: guard where they'll land
             val atHome = home != null && p.getDistanceSq(home) < 25.0 * 25.0 && (step == Step.COLLECT || step == Step.HOME || step == Step.TO_SHOP)
-            if (atHome && home != null && !ownBedGone && onABridge(enemy) && enemy.getDistanceSq(home) < 40.0 * 40.0 && approachingBase(enemy, home)) {
+            val guardNow = atHome && home != null && !ownBedGone && onABridge(enemy) && enemy.getDistanceSq(home) < 40.0 * 40.0 && approachingBase(enemy, home)
+            if (guardNow) guardHoldUntil = now2 + 3000
+            // keep guarding a few seconds once started (their bridging stops and starts: don't flip back and forth)
+            if (home != null && (guardNow || (guarding && now2 < guardHoldUntil && enemy.getDistanceSq(home) < 45.0 * 45.0))) {
                 if (!guarding) DebugLog.event("bedwars: ${enemy.name} is bridging over to us, waiting where they'll land")
                 guarding = true
                 guard(enemy, home)
@@ -1046,12 +1053,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             go(nextTarget())
             return
         }
-        // sneak the last stretch to their bed: the name tag can't be seen through blocks and is harder to spot
+        // sneak right at their bed (breaking the defence): the name tag can't be seen through blocks
         val nearEnemy = opponent()?.let { it.getDistanceToEntity(mc.thePlayer) < 10f } ?: false
-        val sneakNow = Navigator.distTo(bed) < 25 && !nearEnemy
+        val sneakNow = Navigator.distTo(bed) < 6 && !nearEnemy
         if (sneakNow != Navigator.stealth) {
             Navigator.stealth = sneakNow
-            if (sneakNow) DebugLog.event("bedwars: close to their bed, sneaking in (name tag hidden)")
+            if (sneakNow) DebugLog.event("bedwars: at their bed, crouching (name tag hidden)")
         }
         if (bed in seenBeds && mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed)) {
             ChatUtils.info("Bed Wars: that bed is gone already")
@@ -1221,6 +1228,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             nextSide(bed)
             return
         }
+        // crouched while digging into their defence: name tag hidden behind the blocks
+        Movement.startSneaking()
         BwActions.mine(mineAt)
     }
 
@@ -1285,6 +1294,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     private var chasing = false
+    private var guardHoldUntil = 0L
     private var guarding = false
 
     /** Coming toward our base (their movement points at it). */
@@ -1348,6 +1358,39 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var lastTowerAt = 0L
     private var towerTo = 0
     private var towerStartY = 0.0
+    private var heightTarget: EntityPlayer? = null
+    private var heightUntil = 0L
+
+    /**
+     * We're above them (towered up, or just higher ground): don't wander off down some other route. Bridge
+     * straight over to above them at our height, then come down on top of them and hit them off (the fight takes
+     * it from there). Done once we're on them, they're gone, or it's taking too long.
+     */
+    private fun heightPlay(): Boolean {
+        val e = heightTarget ?: return false
+        val p = mc.thePlayer
+        val now = System.currentTimeMillis()
+        if (now > heightUntil || e.isDead || e.health <= 0f || p.posY < e.posY + 0.8 || BwWorld.blockCount() < 4) {
+            heightTarget = null
+            Navigator.stop()
+            return false
+        }
+        val hx = e.posX - p.posX
+        val hz = e.posZ - p.posZ
+        if (hx * hx + hz * hz < 3.0 * 3.0) {
+            heightTarget = null // right above them: the fight takes over (drop on them, hit them off)
+            Navigator.stop()
+            return false
+        }
+        // a spot just short of them, at our height
+        val len = Math.sqrt(hx * hx + hz * hz)
+        val tx = e.posX - hx / len * 1.5
+        val tz = e.posZ - hz / len * 1.5
+        Navigator.noBigDropsUntil = now + 3000
+        Navigator.goTo(BlockPos(tx, BwWorld.feet().y.toDouble(), tz), 1.0, true)
+        Navigator.tick()
+        return true
+    }
 
     /**
      * Bridging toward someone who's standing at the end waiting to hit us off: build straight up a few blocks
@@ -1369,7 +1412,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 Movement.clearAll()
                 Navigator.replan()
                 Navigator.noBigDropsUntil = System.currentTimeMillis() + 20000
-                DebugLog.event("bedwars: towered up to y=${BwWorld.feet().y}, bridging on from here")
+                DebugLog.event("bedwars: towered up to y=${BwWorld.feet().y}, going over to them from up here")
+                if (e != null) { heightTarget = e; heightUntil = System.currentTimeMillis() + 10000 }
                 return false
             }
             BwActions.pillarUp()
@@ -1881,12 +1925,24 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // only a real fall: going down, nothing to land on for a long way, just left solid ground
         if (p.onGround || p.motionY > -0.15) return false
         for (k in 1..6) if (BwWorld.solid(f.down(k))) return false
+        if (BwWorld.blockCount() == 0) return false
+        // first choice: a block right under our feet, against anything solid next to that spot (also after a
+        // knockback has thrown us away from where we were standing)
+        for (k in 1..2) {
+            val under = f.down(k)
+            if (BwWorld.solid(under)) break
+            val hasSide = listOf(EnumFacing.NORTH, EnumFacing.SOUTH, EnumFacing.EAST, EnumFacing.WEST, EnumFacing.DOWN).any { BwWorld.solid(under.offset(it)) }
+            if (hasSide) {
+                if (!clutching) { clutching = true; DebugLog.event("bedwars: fell off, clutching") }
+                Movement.stopSprinting(); Movement.stopBackward(); Movement.clearLeftRight(); Movement.stopForward()
+                BwActions.placeAt(under)
+                return true
+            }
+        }
         val g = lastGround ?: return false
         // (25 ticks: a jump that comes up short spends ~10 ticks going up before it falls)
-        if (p.ticksExisted - lastGroundTick > 25 || BwWorld.blockCount() == 0) return false
-        val hx = p.posX - (g.x + 0.5)
-        val hz = p.posZ - (g.z + 0.5)
-        if (hx * hx + hz * hz > 3.5 * 3.5 || p.posY < g.y - 3) return false // too far to reach back
+        if (p.ticksExisted - lastGroundTick > 30) return false
+        if (BwWorld.eyes().distanceTo(BwWorld.center(g)) > 5.0 || p.posY < g.y - 4) return false // out of reach
         if (!clutching) {
             clutching = true
             DebugLog.event("bedwars: fell off, clutching")
