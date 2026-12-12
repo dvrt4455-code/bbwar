@@ -315,10 +315,63 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // hurt and someone's coming: eat a golden apple BEFORE the fight, not halfway through it
         if (preHeal()) return
 
+        // our bed first: someone at / heading for it beats collecting, shopping and rushing
+        if (DuckDueller.config?.bedwarsFight != false && step != Step.FIND_GEN && !fighting) {
+            val raider = bedRaider()
+            val home = ownBed
+            if (raider != null && home != null && p.getDistanceSq(home) < 80.0 * 80.0) {
+                if (step == Step.SHOPPING) {
+                    Shop.abort()
+                    go(Step.TO_SHOP) // back to the shop once it's dealt with
+                }
+                if (!defending) {
+                    defending = true
+                    DebugLog.event("bedwars: our bed is at risk (${raider.name} ${"%.1f".format(Math.sqrt(raider.getDistanceSq(home)))} blocks from it), going back to defend")
+                    ChatUtils.info("Bed Wars: defending our bed from ${raider.name}")
+                }
+                val rd = p.getDistanceToEntity(raider)
+                if (rd < 6f && abs(raider.posY - p.posY) < 3.0) {
+                    fighting = true
+                    Navigator.stop()
+                    DebugLog.event("bedwars: fighting ${raider.name} at ${"%.1f".format(rd)} (defending)")
+                    fight(rd)
+                    return
+                }
+                chasing = true
+                guarding = false
+                chase(raider)
+                return
+            }
+            if (defending) {
+                defending = false
+                chasing = false
+                Navigator.stop()
+                DebugLog.event("bedwars: bed safe again")
+            }
+        }
+        if (!fighting && step != Step.SHOPPING && lootShopping()) return
+
         // fighting comes first when someone is close
         val enemy = opponent()
         val enemyDist = if (enemy != null) p.getDistanceToEntity(enemy) else 999f
         val reachable = enemy != null && (abs(enemy.posY - p.posY) < 3.0 || (p.hurtTime > 0 && enemyDist < 4.5f))
+        // a fight across a gap (they're on the far side, nobody can reach): don't stand at the edge waiting,
+        // go to them (the route can jump a small gap or bridge), unless they hit us
+        val nowF = System.currentTimeMillis()
+        if (fighting && enemy != null && enemyDist > 3.4f && !groundBetween(enemy) && p.hurtTime == 0) {
+            if (standoffSince == 0L) standoffSince = nowF
+            if (nowF - standoffSince > 900) {
+                standoffSince = 0L
+                fightPauseUntil = nowF + 2500
+                stopFight()
+                DebugLog.event("bedwars: ${enemy.name} is across a gap, going over to them")
+            }
+        } else standoffSince = 0L
+        if (nowF < fightPauseUntil && enemy != null && p.hurtTime == 0 && enemyDist > 3.2f) {
+            chasing = true
+            chase(enemy)
+            return
+        }
         if (DuckDueller.config?.bedwarsFight != false && enemy != null && enemyDist < 6f && reachable && step != Step.SHOPPING) {
             if (!fighting) {
                 fighting = true
@@ -342,24 +395,6 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         //  someone bridging over to our island while we're home -> wait where their bridge lands, knock them off
         if (DuckDueller.config?.bedwarsFight != false && enemy != null && step != Step.SHOPPING && step != Step.FIND_GEN) {
             val home = ownBed ?: generator
-            // our bed at risk: an enemy near it (or its defence being broken) and we can get back in time
-            val raider = bedRaider()
-            if (raider != null && home != null && p.getDistanceSq(home) < 70.0 * 70.0 &&
-                (raider !== enemy || enemyDist > 6f)) {
-                if (!defending) {
-                    defending = true
-                    DebugLog.event("bedwars: our bed is at risk (${raider.name} ${"%.1f".format(Math.sqrt(raider.getDistanceSq(home)))} blocks from it), going back to defend")
-                    ChatUtils.info("Bed Wars: defending our bed from ${raider.name}")
-                }
-                chasing = true
-                guarding = false
-                chase(raider)
-                return
-            }
-            if (defending && raider == null) {
-                defending = false
-                DebugLog.event("bedwars: bed safe again")
-            }
             val atOurBed = home != null && !ownBedGone && enemy.getDistanceSq(home) < 10.0 * 10.0 &&
                 abs(enemy.posY - home.y) < 4 && p.getDistanceSq(home) < 40.0 * 40.0
             val sameLevel = abs(enemy.posY - p.posY) < 2.5
@@ -632,6 +667,32 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     private var shopTripStart = 0L
+    private var lootTrip = false
+    private var lastLootCheck = 0L
+
+    /**
+     * Plenty of iron / gold (a kill hands you theirs) and an item shop close by (any team's works): go spend
+     * it, then carry on.
+     */
+    private fun lootShopping(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastLootCheck < 2000) return false
+        lastLootCheck = now
+        if (step != Step.TO_BED && step != Step.HUNT && step != Step.BREAK_BED) return false
+        if (step == Step.BREAK_BED && targetBed != null && BwWorld.isBed(targetBed!!)) return false
+        val iron = BwWorld.count("ingotIron")
+        val gold = BwWorld.count("ingotGold")
+        if (iron < 24 && gold < 7) return false
+        val p = mc.thePlayer
+        val keeper = BwWorld.itemShop(Vec3(p.posX, p.posY, p.posZ), 30.0) ?: return false
+        // only if something on the list is actually affordable and still wanted
+        if (shoppingList().none { !it.enough() && iron >= it.iron && gold >= it.gold }) return false
+        DebugLog.event("bedwars: $iron iron / $gold gold and a shop ${"%.0f".format(p.getDistanceToEntity(keeper))} blocks away, going to spend it")
+        lootTrip = true
+        Navigator.stop()
+        go(Step.TO_SHOP)
+        return true
+    }
     private var blockedSince = 0L
     private var sidestepUntil = 0L
     private var sidestepLeft = false
@@ -647,7 +708,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val p = mc.thePlayer
         val now = System.currentTimeMillis()
         val g = generator ?: s
-        val keeper = BwWorld.itemShop(Vec3(g.x + 0.5, g.y.toDouble(), g.z + 0.5), 35.0)
+        val keeper = if (lootTrip) BwWorld.itemShop(Vec3(p.posX, p.posY, p.posZ), 45.0)
+                     else BwWorld.itemShop(Vec3(g.x + 0.5, g.y.toDouble(), g.z + 0.5), 35.0)
         if (keeper == null) {
             DebugLog.event("bedwars: no item shop found, going without shopping")
             go(nextTarget())
@@ -724,18 +786,19 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private fun shoppingList(): List<Shop.Want> = listOf(
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 64 },
         Shop.Want("Stone Sword", "Melee", 10) { BwWorld.has("swordStone") || BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
-        // the bridge to the next base is long (~100+ blocks in 4v4v4v4): blocks before anything else
-        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= maxOf(128, wantBlocks) },
+        // tools are cheap and you keep them after dying: a pickaxe (end stone) and an axe (wood) first
+        Shop.Want("Pickaxe", "Tools", 10) { BwWorld.has("pickaxe") },
+        Shop.Want("Axe", "Tools", 10) { BwWorld.has("hatchet") },
+        // the bridge to the next base is long (~100+ blocks in 4v4v4v4)
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= maxOf(96, wantBlocks) },
         // most bed defences are wool: shears cut it in a moment (and you keep them after dying)
         Shop.Want("Shears", "Tools", 20) { BwWorld.has("shears") },
-        // for end stone in the defence
-        Shop.Want("Pickaxe", "Tools", 10) { BwWorld.has("pickaxe") },
         // gold: iron armour (permanent) first, then golden apples to eat in fights, then an iron sword
         Shop.Want("Iron Armor", "Armor", 0, 12) { wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Golden Apple", "Utility", 0, 3) { BwWorld.count("appleGold") >= 2 },
         Shop.Want("Iron Sword", "Melee", 0, 7) { BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
-        // later, with iron to spare: an axe for wood defences, chainmail, more blocks
-        Shop.Want("Axe", "Tools", 10) { BwWorld.has("hatchet") },
+        // later, with iron to spare: chainmail, more blocks
+        Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= maxOf(128, wantBlocks) },
         Shop.Want("Chainmail", "Armor", 24) { wearing("bootsChain") || wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 192 }
     )
@@ -782,6 +845,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val blocks = BwWorld.blockCount()
         wantBlocks = blocksForRush()
         DebugLog.event("bedwars: shopping done ($blocks blocks, want $wantBlocks)")
+        if (lootTrip) {
+            lootTrip = false
+            go(nextTarget())
+            return
+        }
         if (blocks < wantBlocks - 8 && moreBlocksTrips < 2) {
             moreBlocksTrips++
             val needIron = ironFor(wantBlocks)
@@ -1129,6 +1197,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var eatingUntil = 0L
     private var lastEat = 0L
     private var defending = false
+    private var standoffSince = 0L
+    private var fightPauseUntil = 0L
     private var knockLogged = false
     private var lastBedCheck = 0L
 
@@ -1138,7 +1208,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val bed = ownBed ?: return null
         val me = mc.thePlayer
         var best: EntityPlayer? = null
-        var bestD = 18.0 * 18.0
+        var bestD = 32.0 * 32.0
         val defenceBroken = System.currentTimeMillis() - defenceHitAt < 8000
         for (e in mc.theWorld.playerEntities) {
             if (e === me || e.isInvisible || e.isDead || e.health <= 0f || e.isSpectator) continue
@@ -1146,8 +1216,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (e.name.contains("§") || mc.netHandler?.getPlayerInfo(e.uniqueID) == null) continue
             val d = e.getDistanceSq(bed)
             if (abs(e.posY - bed.y) > 8) continue
-            // right at it, or closer than 18 while the defence is being broken / they walk at it
-            val limit = if (defenceBroken) 18.0 * 18.0 else 12.0 * 12.0
+            // near it (24), or further out (32) while the defence is being broken or they're coming at it
+            val coming = approachingBase(e, bed)
+            val limit = if (defenceBroken || coming) 32.0 * 32.0 else 24.0 * 24.0
             if (d < limit && d < bestD) { bestD = d; best = e }
         }
         return best
@@ -1236,7 +1307,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (now < eatingUntil) return // eating: hold still-ish, don't swap items
         // low: eat a golden apple (not in the middle of a combo, and not too often)
         val hp = mc.thePlayer.health
-        if (hp <= eatAt() - 2f && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
+        // eat only with a little room (eating in their face just loses the trade), or when it's that or die
+        val eatRoom = dist > 3.3f || hp <= 5f
+        if (hp <= eatAt() - 2f && eatRoom && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
             !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.regeneration)) {
             startEating("in the fight")
             return
@@ -1252,9 +1325,18 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // no crouching (it's slow and gives up the fight): sprint, and just never step or strafe into a drop
         Movement.stopSneaking()
         Movement.startSprinting()
+        val p0 = mc.thePlayer
         val safeAhead = groundToward(0f)
+        val voidBehind = !groundToward(180f)
         if (!tapping) {
-            if (dist > MeleeBrain.comboStopDist && safeAhead) Movement.startForward() else Movement.stopForward()
+            // the void behind us: never give ground, keep pushing into them
+            if ((dist > MeleeBrain.comboStopDist || voidBehind) && safeAhead) Movement.startForward() else Movement.stopForward()
+        }
+        if (p0.onGround && safeAhead) {
+            // jump reset: jump the moment we're hit (takes less knockback, like players do)
+            if (p0.hurtTime == 9 && RandomUtils.randomIntInRange(0, 99) < 65) Movement.singleJump(RandomUtils.randomIntInRange(80, 120))
+            // closing in from range: a sprint-jump now and then
+            else if (dist in 3.6f..6f && RandomUtils.randomIntInRange(0, 99) < 12) Movement.singleJump(RandomUtils.randomIntInRange(70, 110))
         }
         // the void is right behind them: get on the far side so our hits knock them into it
         val enemy = opponent()
