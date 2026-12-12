@@ -46,7 +46,29 @@ object BwActions {
     fun pillarUp() {
         val p = mc.thePlayer ?: return
         if (!BwWorld.holdBlocks()) return
+        val M = best.spaghetcodes.bbwar.bot.player.Movement
         if (p.onGround) {
+            // stand on the middle of a solid block first (at a bridge tip our feet can be over the void, and a
+            // block can't be placed under us there)
+            val f = BwWorld.feet()
+            var stand = f.down()
+            if (!BwWorld.solid(stand)) {
+                stand = listOf(EnumFacing.NORTH, EnumFacing.SOUTH, EnumFacing.EAST, EnumFacing.WEST)
+                    .map { f.down().offset(it) }.filter { BwWorld.solid(it) }
+                    .minByOrNull { (it.x + 0.5 - p.posX) * (it.x + 0.5 - p.posX) + (it.z + 0.5 - p.posZ) * (it.z + 0.5 - p.posZ) } ?: return
+            }
+            val dx = stand.x + 0.5 - p.posX
+            val dz = stand.z + 0.5 - p.posZ
+            if (abs(dx) > 0.2 || abs(dz) > 0.2) {
+                M.startSneaking() // can't walk off while we shuffle over
+                val yawR = Math.toRadians(p.rotationYaw.toDouble())
+                val fwd = dx * -Math.sin(yawR) + dz * Math.cos(yawR)
+                val left = dx * Math.cos(yawR) + dz * Math.sin(yawR)
+                if (fwd > 0.1) { M.stopBackward(); M.startForward() } else if (fwd < -0.1) { M.stopForward(); M.startBackward() } else { M.stopForward(); M.stopBackward() }
+                if (left > 0.1) { M.stopRight(); M.startLeft() } else if (left < -0.1) { M.stopLeft(); M.startRight() } else M.clearLeftRight()
+                return
+            }
+            M.stopForward(); M.stopBackward(); M.clearLeftRight(); M.stopSneaking()
             pillarBase = BwWorld.feet()
             BwAim.turnTo(p.rotationYaw, 88f, 40f)
             best.spaghetcodes.bbwar.bot.player.Movement.singleJump(RandomUtils.randomIntInRange(90, 140))

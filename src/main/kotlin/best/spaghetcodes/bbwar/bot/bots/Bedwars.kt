@@ -237,6 +237,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         return best
     }
 
+    /** Something solid within 2 blocks under them (not jumping a gap / falling into the void). */
+    private fun standingOnSomething(e: EntityPlayer): Boolean {
+        val b = BlockPos(e.posX, e.posY - 0.2, e.posZ)
+        return BwWorld.solid(b) || BwWorld.solid(b.down()) || BwWorld.solid(b.down(2))
+    }
+
     /** Moving toward us (closing in), from their last-tick movement. */
     private fun approaching(e: EntityPlayer): Boolean {
         val p = mc.thePlayer
@@ -363,7 +369,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // a fight across a gap (they're on the far side, nobody can reach): don't stand at the edge waiting,
         // go to them (the route can jump a small gap or bridge), unless they hit us
         val nowF = System.currentTimeMillis()
-        if (fighting && enemy != null && enemyDist > 3.4f && !groundBetween(enemy) && p.hurtTime == 0) {
+        if (fighting && enemy != null && enemyDist > 3.4f && enemyDist < 8f && !groundBetween(enemy) && p.hurtTime == 0 &&
+            standingOnSomething(enemy)) {
             if (standoffSince == 0L) standoffSince = nowF
             if (nowF - standoffSince > 900) {
                 standoffSince = 0L
@@ -372,7 +379,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 DebugLog.event("bedwars: ${enemy.name} is across a gap, going over to them")
             }
         } else standoffSince = 0L
-        if (nowF < fightPauseUntil && enemy != null && p.hurtTime == 0 && enemyDist > 3.2f) {
+        if (nowF < fightPauseUntil && enemy != null && p.hurtTime == 0 && enemyDist > 3.2f && enemyDist < 10f && standingOnSomething(enemy)) {
             chasing = true
             chase(enemy)
             return
@@ -886,6 +893,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // gold: iron armour (permanent) first, then golden apples to eat in fights, then an iron sword
         Shop.Want("Iron Armor", "Armor", 0, 12) { wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Golden Apple", "Utility", 0, 3) { BwWorld.count("appleGold") >= 2 },
+        // opens a bed's defence in one go
+        Shop.Want("TNT", "Utility", 0, 4) { BwWorld.count("tnt") >= 1 },
         Shop.Want("Iron Sword", "Melee", 0, 7) { BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
         // later, with iron to spare: chainmail, more blocks
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= maxOf(128, wantBlocks) },
@@ -1005,6 +1014,58 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     private var lastBedLook = 0L
+    private var tntBed: BlockPos? = null
+    private var tntPlacedAt = 0L
+    private var tntBack: BlockPos? = null
+
+    /**
+     * Place TNT against the defence in front of the bed (on Hypixel it lights itself), get clear for its fuse,
+     * then carry on digging what's left. True while busy with it.
+     */
+    private fun tntStep(bed: BlockPos, obstacle: BlockPos?): Boolean {
+        val now = System.currentTimeMillis()
+        val p = mc.thePlayer
+        if (tntPlacedAt != 0L) {
+            // running from our own TNT
+            if (now - tntPlacedAt > 3300) {
+                tntPlacedAt = 0L
+                Navigator.stop()
+                Movement.clearAll()
+                DebugLog.event("bedwars: TNT went off, back to the bed")
+                return false
+            }
+            val back = tntBack
+            if (back != null) {
+                Navigator.goTo(back, 0.8, false)
+                if (Navigator.tick() != Navigator.Status.MOVING) { Movement.stopForward(); Movement.startBackward() }
+            } else Movement.startBackward()
+            return true
+        }
+        if (obstacle == null || BwWorld.isBed(obstacle) || tntBed == bed || !BwWorld.has("tnt")) return false
+        if (!canBreak(obstacle)) return false
+        val face = BwActions.faceToward(obstacle)
+        val spot = obstacle.offset(face)
+        val f = BwWorld.feet()
+        if (BwWorld.solid(spot) || spot == f || spot == f.up()) return false
+        if (!BwWorld.hold("tnt")) return false
+        val hit = Vec3(obstacle.x + 0.5 + face.frontOffsetX * 0.5, obstacle.y + 0.5 + face.frontOffsetY * 0.5, obstacle.z + 0.5 + face.frontOffsetZ * 0.5)
+        BwAim.lookAt(hit, 30f)
+        val mo = mc.objectMouseOver
+        if (mo != null && mo.blockPos == obstacle && mo.sideHit == face) {
+            if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, obstacle, face, mo.hitVec)) {
+                p.swingItem()
+                tntBed = bed
+                tntPlacedAt = now
+                // somewhere 5 blocks back the way we came
+                val dx = p.posX - (bed.x + 0.5)
+                val dz = p.posZ - (bed.z + 0.5)
+                val len = Math.sqrt(dx * dx + dz * dz).coerceAtLeast(0.1)
+                tntBack = BwWorld.feet().add((dx / len * 5).toInt(), 0, (dz / len * 5).toInt())
+                DebugLog.event("bedwars: TNT placed against ${BwWorld.block(obstacle).localizedName} at $obstacle, getting clear")
+            }
+        }
+        return true
+    }
     private var repositionTo: BlockPos? = null
     private var sideIndex = 0
     private var obstaclePos: BlockPos? = null
@@ -1085,6 +1146,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             nextSide(bed)
             return
         }
+        // a covered bed and TNT in the bag: blow the defence open (much faster than digging through layers)
+        if (tntStep(bed, obstacle)) return
         if (mineAt != obstaclePos) {
             obstaclePos = mineAt
             obstacleSince = now

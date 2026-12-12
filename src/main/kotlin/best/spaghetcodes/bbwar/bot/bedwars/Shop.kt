@@ -29,6 +29,7 @@ object Shop {
         3 to listOf("hatchet"),
         4 to listOf("shears"),
         5 to listOf("appleGold"),
+        7 to listOf("tile.tnt"),
         6 to listOf("tile.cloth", "tile.wood", "whiteStone", "tile.clay")
     )
     private var arranging = 0

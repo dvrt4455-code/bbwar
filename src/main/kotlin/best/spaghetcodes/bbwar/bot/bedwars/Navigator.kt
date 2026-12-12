@@ -187,24 +187,27 @@ object Navigator {
             Movement.clearLeftRight()
             val along = p.posX * dir.frontOffsetX + p.posZ * dir.frontOffsetZ
             val edge = (cur0.x + 0.5) * dir.frontOffsetX + (cur0.z + 0.5) * dir.frontOffsetZ + 0.5
-            val speed = sqrt(p.motionX * p.motionX + p.motionZ * p.motionZ)
+            // real speed (position change per tick; the motion fields are after friction and read low)
+            val speed = sqrt((p.posX - p.prevPosX) * (p.posX - p.prevPosX) + (p.posZ - p.prevPosZ) * (p.posZ - p.prevPosZ))
             val yawErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
+            if (bridging) { bridging = false; bridgeDir = null; lastHeading = null }
             if (!p.onGround) return Status.MOVING // in the air: keep W and sprint as they are
             if (yawErr > 12f) {
                 Movement.stopForward(); Movement.stopBackward(); Movement.stopSprinting()
                 return Status.MOVING
             }
-            // too slow to make a 2-gap and already at the edge: back up a step for a run-up
-            if (gap >= 3 && speed < 0.2 && along > edge - 1.0) runUp = true
+            // too slow and already at the edge: back up for a run-up, once, then commit to the jump
+            if (!gapCommitted && speed < 0.2 && along > edge - 0.9) runUp = true
             if (runUp) {
                 Movement.stopForward(); Movement.stopSprinting(); Movement.startBackward()
-                if (along < edge - 1.3 || !BwWorld.solid(BwWorld.feet().down().offset(dir.opposite))) runUp = false
+                if (along < edge - 1.8 || !BwWorld.solid(BwWorld.feet().down().offset(dir.opposite))) { runUp = false; gapCommitted = true }
                 return Status.MOVING
             }
             Movement.stopBackward()
             Movement.startSprinting()
             Movement.startForward()
             if (along > edge - 0.25) {
+                gapCommitted = false
                 Movement.singleJump(RandomUtils.randomIntInRange(90, 140))
                 DebugLog.event("bedwars nav: jumping a ${gap - 1}-block gap")
             }
@@ -370,6 +373,7 @@ object Navigator {
 
     private var pillarLogAt = 0L
     private var runUp = false
+    private var gapCommitted = false
 
     /** Until then, routes don't drop more than 2 blocks (we just built up on purpose: stay up there). */
     var noBigDropsUntil = 0L
@@ -726,8 +730,9 @@ object Navigator {
                     }
                     // a 1-2 block gap with ground after it: sprint-jump it, even over the void (no blocks used).
                     // Over the void a 2-gap needs a run-up block behind us to get sprint speed.
-                    if (to == null && passable(cur.pos.up(2))) {
-                        val runUp = standable(cur.pos.offset(d.opposite))
+                    // (not off a bridge we're building: we'd be facing backwards with no run-up)
+                    if (to == null && passable(cur.pos.up(2)) && !cur.bridged && cur.parent?.bridged != true) {
+                        val runUp = standable(cur.pos.offset(d.opposite)) && cur.parent?.pos == cur.pos.offset(d.opposite)
                         for (g in 1..2) {
                             var clear = true
                             var overVoid = false
@@ -737,7 +742,7 @@ object Navigator {
                                 if (!safeBelow(m)) overVoid = true
                             }
                             if (!clear) break
-                            if (overVoid && g == 2 && !runUp) break
+                            if (overVoid && !runUp) break
                             val risk = if (overVoid) 1.2 else 0.0
                             val land = cur.pos.offset(d, g + 1)
                             if (standable(land) && passable(land.up(2))) { to = land; cost = 1.6 + g + risk; break }
