@@ -16,7 +16,22 @@ object Shop {
     /**
      * What to buy, in order: (part of) the name shown in the shop, its category page, its cost, and when to stop.
      */
-    class Want(val name: String, val category: String, val iron: Int, val gold: Int = 0, val enough: () -> Boolean)
+    class Want(val name: String, val category: String, val iron: Int, val gold: Int = 0, val emerald: Int = 0, val enough: () -> Boolean)
+
+    /**
+     * The hotbar we want after shopping, slot by slot: the sword first, blocks next to it, tools, golden apples,
+     * a second stack of blocks. (unlocalized-name parts)
+     */
+    private val HOTBAR = listOf(
+        0 to listOf("swordDiamond", "swordIron", "swordStone", "swordWood"),
+        1 to listOf("tile.cloth", "tile.wood", "whiteStone", "tile.clay"),
+        2 to listOf("pickaxe"),
+        3 to listOf("hatchet"),
+        4 to listOf("shears"),
+        5 to listOf("appleGold"),
+        6 to listOf("tile.cloth", "tile.wood", "whiteStone", "tile.clay")
+    )
+    private var arranging = 0
 
     /**
      * Our Quick Buy page (the one the shop opens on), slot by slot. Row 1 = category pages, row 2 = glass,
@@ -67,6 +82,42 @@ object Shop {
         p.swingItem()
     }
 
+    /**
+     * One hotbar fix per call: put the first item that isn't where [HOTBAR] wants it into its slot (a hotbar
+     * swap click on the item). False when everything is in place.
+     */
+    private fun arrangeStep(container: net.minecraft.inventory.Container, shopSlots: Int): Boolean {
+        fun stackAt(hotbar: Int) = container.inventorySlots[shopSlots + 27 + hotbar].stack
+        fun matches(st: net.minecraft.item.ItemStack?, kinds: List<String>) = st != null && kinds.any { st.unlocalizedName.contains(it) }
+        val usedSlots = HashSet<Int>()
+        for ((slot, kinds) in HOTBAR) {
+            // the best kind we have, in list order (e.g. the iron sword before the stone one)
+            val kind = kinds.firstOrNull { k -> (0 until 36).any { container.inventorySlots[shopSlots + it].stack?.unlocalizedName?.contains(k) == true } } ?: continue
+            val here = stackAt(slot)
+            if (here != null && here.unlocalizedName.contains(kind)) { usedSlots.add(shopSlots + 27 + slot); continue }
+            // find one elsewhere (main inventory, or a hotbar slot that isn't already one of ours)
+            var from = -1
+            for (i in 0 until 36) {
+                val ci = shopSlots + i
+                if (ci == shopSlots + 27 + slot || ci in usedSlots) continue
+                val st = container.inventorySlots[ci].stack ?: continue
+                if (!st.unlocalizedName.contains(kind)) continue
+                // don't pull an item out of a hotbar slot that's already the right place for it
+                if (i >= 27) {
+                    val hb = i - 27
+                    val want = HOTBAR.firstOrNull { it.first == hb }
+                    if (want != null && matches(st, want.second) && hb < slot) continue
+                }
+                from = ci; break
+            }
+            if (from < 0) continue
+            mc.playerController.windowClick(container.windowId, from, slot, 2, mc.thePlayer)
+            DebugLog.event("bedwars shop: moved ${ChatUtils.removeFormatting(container.inventorySlots[shopSlots + 27 + slot].stack?.displayName ?: "?")} to hotbar slot ${slot + 1}")
+            return true
+        }
+        return false
+    }
+
     fun abort() {
         busy = false
         if (mc.currentScreen is GuiChest) mc.thePlayer.closeScreen()
@@ -98,14 +149,21 @@ object Shop {
 
         val iron = BwWorld.count("ingotIron")
         val gold = BwWorld.count("ingotGold")
-        val want = wants.firstOrNull { !it.enough() && iron >= it.iron && gold >= it.gold }
+        val emerald = BwWorld.count("emerald")
+        val container = mc.thePlayer.openContainer
+        val shopSlots = container.inventorySlots.size - 36 // the rest is our own inventory
+        val want = wants.firstOrNull { !it.enough() && iron >= it.iron && gold >= it.gold && emerald >= it.emerald }
         if (want == null || ++tries > 40) {
+            // done buying: tidy the hotbar while the shop is open (like players do), then close
+            if (arranging < 12 && arrangeStep(container, shopSlots)) {
+                arranging++
+                return false
+            }
+            arranging = 0
             mc.thePlayer.closeScreen()
             busy = false
             return true
         }
-        val container = mc.thePlayer.openContainer
-        val shopSlots = container.inventorySlots.size - 36 // the rest is our own inventory
         var itemSlot = -1
         var categorySlot = -1
         if (lastCategory == null) {

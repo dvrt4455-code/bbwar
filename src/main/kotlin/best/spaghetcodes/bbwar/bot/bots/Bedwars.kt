@@ -506,11 +506,93 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     private var lastIronSeen = 0
+    private var stashChest: BlockPos? = null
+    private var stashStart = 0L
+    private var stashNextClick = 0L
+    private var stashDoneUntil = 0L
+
+    /** Diamonds, and emeralds short of a buy (6 for diamond armour), are worth keeping safe. */
+    private fun valuablesToStash(): Int {
+        val em = BwWorld.count("emerald")
+        return BwWorld.count("diamond") - BwWorld.count("swordDiamond") - BwWorld.count("pickaxeDiamond") +
+            (if (em in 1..5) em else 0)
+    }
+
+    /**
+     * Walk to our ender chest (or the team chest) at home, open it and shift-click the valuables in. True while
+     * busy with it.
+     */
+    private fun stash(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now < stashDoneUntil) return false
+        val screen = mc.currentScreen
+        if (stashChest == null) {
+            if (valuablesToStash() <= 0) return false
+            val g = generator ?: return false
+            var best: BlockPos? = null
+            var bestD = Double.MAX_VALUE
+            for (dx in -14..14) for (dz in -14..14) for (dy in -3..4) {
+                val b = g.add(dx, dy, dz)
+                val bl = BwWorld.block(b)
+                if (bl != Blocks.ender_chest && bl != Blocks.chest) continue
+                // the ender chest is ours alone: prefer it
+                val d = b.distanceSq(g) - (if (bl == Blocks.ender_chest) 400.0 else 0.0)
+                if (d < bestD) { bestD = d; best = b }
+            }
+            if (best == null) { stashDoneUntil = now + 60000; return false }
+            stashChest = best
+            stashStart = now
+            DebugLog.event("bedwars: putting ${valuablesToStash()} diamonds/emeralds in the ${BwWorld.block(best).localizedName} at $best")
+        }
+        val c = stashChest!!
+        if (now - stashStart > 12000) {
+            if (screen is net.minecraft.client.gui.inventory.GuiChest) mc.thePlayer.closeScreen()
+            stashChest = null; stashDoneUntil = now + 60000
+            return false
+        }
+        if (screen is net.minecraft.client.gui.inventory.GuiChest) {
+            if (now < stashNextClick) return true
+            stashNextClick = now + RandomUtils.randomIntInRange(150, 280)
+            val cont = mc.thePlayer.openContainer
+            val chestSlots = cont.inventorySlots.size - 36
+            for (i in chestSlots until cont.inventorySlots.size) {
+                val st = cont.inventorySlots[i].stack ?: continue
+                val n = st.unlocalizedName
+                val emeraldOk = n.contains("emerald") && BwWorld.count("emerald") < 6
+                if ((n == "item.diamond") || emeraldOk) {
+                    mc.playerController.windowClick(cont.windowId, i, 0, 1, mc.thePlayer)
+                    return true
+                }
+            }
+            mc.thePlayer.closeScreen()
+            DebugLog.event("bedwars: valuables stored")
+            stashChest = null; stashDoneUntil = now + 30000
+            return false
+        }
+        val p = mc.thePlayer
+        if (p.getDistanceSq(c.x + 0.5, c.y + 0.5, c.z + 0.5) > 3.5 * 3.5) {
+            Navigator.goTo(c, 2.5, false)
+            Navigator.tick()
+            return true
+        }
+        Navigator.stop()
+        Movement.clearAll()
+        val off = BwAim.lookAt(Vec3(c.x + 0.5, c.y + 0.7, c.z + 0.5), 25f)
+        val mo = mc.objectMouseOver
+        if (off < 6f && now >= stashNextClick && mo != null && mo.blockPos == c) {
+            stashNextClick = now + 400
+            mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, c, mo.sideHit, mo.hitVec)
+            p.swingItem()
+        }
+        return true
+    }
     private var lastIronGainAt = 0L
 
     private fun collect() {
         val s = spawn ?: return
         val now = System.currentTimeMillis()
+        // home with diamonds / emeralds we can't spend: put them in the ender chest (you lose them when you die)
+        if (stash()) return
         if (collectStartedAt == 0L) {
             collectStartedAt = now
             lastIronGainAt = now
@@ -799,6 +881,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         Shop.Want("Iron Sword", "Melee", 0, 7) { BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
         // later, with iron to spare: chainmail, more blocks
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= maxOf(128, wantBlocks) },
+        // emeralds (from kills / the middle): diamond armour
+        Shop.Want("Diamond Armor", "Armor", 0, 0, 6) { wearing("bootsDiamond") },
         Shop.Want("Chainmail", "Armor", 24) { wearing("bootsChain") || wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 192 }
     )
