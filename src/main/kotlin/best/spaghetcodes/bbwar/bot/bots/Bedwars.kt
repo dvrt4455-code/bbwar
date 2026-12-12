@@ -395,7 +395,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * that finds them even when they're too far away to be loaded. Beds we actually saw replace the guesses.
      */
     private fun sortBeds() {
-        val s = spawn ?: return
+        val s = generator ?: spawn ?: return
         val seen = BwWorld.distinctBeds(scan?.beds ?: emptyList()).sortedBy { it.distanceSq(s) }
         ownBed = seen.firstOrNull()
         enemyBeds.clear()
@@ -423,13 +423,16 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     /** A guessed bed spot: once it's loaded, find the real bed near it (or drop it if there's none). */
-    private fun refineBed(guess: BlockPos): BlockPos? {
+    private fun refineBed(guess: BlockPos, r: Int = 10): BlockPos? {
         if (!mc.theWorld.isBlockLoaded(guess)) return guess
         if (BwWorld.isBed(guess)) return guess
         var best: BlockPos? = null
         var bestD = Double.MAX_VALUE
-        for (dx in -10..10) for (dz in -10..10) for (dy in -6..6) {
+        val own = ownBed
+        for (dx in -r..r) for (dz in -r..r) for (dy in -6..6) {
             val b = guess.add(dx, dy, dz)
+            if (!mc.theWorld.isBlockLoaded(b)) continue
+            if (own != null && b.distanceSq(own) < 20.0 * 20.0) continue // never our own
             if (BwWorld.isBed(b)) {
                 val d = b.distanceSq(guess)
                 if (d < bestD) { bestD = d; best = b }
@@ -575,6 +578,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         Movement.clearAll()
         Navigator.stop()
         generator = g
+        // the game-start position is the waiting box high above the map: look for the beds from down here
+        spawn = BwWorld.feet()
+        scan = BwWorld.BedScan(g, 140, 24)
         ChatUtils.info("Bed Wars: generator saved at ${g.x}, ${g.y}, ${g.z}")
         DebugLog.event("bedwars: generator at $g ($how)")
         go(Step.SCAN)
@@ -770,9 +776,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private fun toBed() {
         var bed = targetBed ?: run { go(nextTarget()); return }
         if (BwWorld.isBed(bed)) seenBeds.add(bed)
-        // a guessed spot: snap to the real bed as soon as we can see it
-        if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed) && Navigator.distTo(bed) < 40) {
-            val real = refineBed(bed)
+        // a guessed spot: snap to the real bed as soon as it's loaded. Look wide (the guess can be off by a
+        // whole island on an odd map), about once a second while we're on the way
+        val nowMs = System.currentTimeMillis()
+        if (bed !in seenBeds && !BwWorld.isBed(bed) && Navigator.distTo(bed) < 90 && nowMs - lastBedLook > 1000) {
+            lastBedLook = nowMs
+            val real = refineBed(bed, 28)
             if (real != null && real != bed) {
                 DebugLog.event("bedwars: bed guess $bed -> real bed $real")
                 enemyBeds.remove(bed)
@@ -806,6 +815,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
     }
 
+    private var lastBedLook = 0L
     private var repositionTo: BlockPos? = null
     private var sideIndex = 0
     private var obstaclePos: BlockPos? = null
@@ -1228,7 +1238,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (BwWorld.solid(spot)) return false
         BwWorld.holdBlocks()
         val hit = net.minecraft.util.Vec3(g.x + 0.5 + face.frontOffsetX * 0.5, g.y + 0.5, g.z + 0.5 + face.frontOffsetZ * 0.5)
-        BwAim.lookAt(hit, 45f)
+        val off = BwAim.lookAt(hit, 45f)
+        // no running further out while turning back; once facing the block, drift back toward it
+        Movement.stopSprinting()
+        Movement.stopBackward()
+        Movement.clearLeftRight()
+        if (off < 50f) Movement.startForward() else Movement.stopForward()
         BwActions.clickFace(g, face)
         return true
     }

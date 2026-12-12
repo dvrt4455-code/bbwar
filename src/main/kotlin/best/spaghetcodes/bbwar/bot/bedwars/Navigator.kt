@@ -130,6 +130,10 @@ object Navigator {
         var found = -1
         for (j in idx until minOf(idx + 6, path.size)) {
             val n = path[j]
+            if (n.x == f.x && n.z == f.z && n.y == f.y) { found = j; break }
+        }
+        if (found < 0) for (j in idx until minOf(idx + 6, path.size)) {
+            val n = path[j]
             if (n.x == f.x && n.z == f.z && abs(n.y - f.y) <= 1) { found = j; break }
         }
         if (found >= 0) {
@@ -149,6 +153,26 @@ object Navigator {
             return Status.MOVING
         }
         val next = path[idx + 1]
+        // ---- build straight up (the route climbs here): stand in the middle, jump, place under our feet
+        if (next.x == f.x && next.z == f.z && next.y > f.y) {
+            if (BwWorld.blockCount() == 0) return noBlocks()
+            if (bridging) { bridging = false; bridgeDir = null; lastHeading = null }
+            Movement.stopForward(); Movement.stopBackward(); Movement.stopSprinting(); Movement.stopSneaking()
+            val cx = f.x + 0.5 - p.posX
+            val cz = f.z + 0.5 - p.posZ
+            if (p.onGround && (abs(cx) > 0.22 || abs(cz) > 0.22)) {
+                strafeToward(cx, cz)
+                return Status.MOVING
+            }
+            Movement.clearLeftRight()
+            if (pillarLogAt != f.toLong()) {
+                pillarLogAt = f.toLong()
+                DebugLog.event("bedwars nav: building up at $f")
+            }
+            BwActions.pillarUp()
+            lastProgressAt = now
+            return Status.MOVING
+        }
         val dir = BwWorld.stepToward(f, next.x, next.z) ?: return Status.MOVING
 
         // ---- a gap jump in the path: sprint at it and jump right at the edge
@@ -221,6 +245,7 @@ object Navigator {
         // ---- walking (or dropping down a ledge)
         // just run (also along 1-wide bridges: crouch-walking there is slow and looks odd)
         Movement.stopSneaking()
+        Movement.stopBackward()
         val narrow = DIRS.any { !BwWorld.solid(next.down().offset(it)) } || DIRS.any { !BwWorld.solid(f.down().offset(it)) }
         val cur = path[idx]
         val prevDir = if (idx > 0) BwWorld.stepToward(path[idx - 1], cur.x, cur.z) else null
@@ -247,10 +272,21 @@ object Navigator {
             BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
             Movement.stopSprinting()
             Movement.clearLeftRight()
-            Movement.startForward()
+            val err = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
+            if (err < (if (narrow) 35f else 70f)) Movement.startForward() else Movement.stopForward()
             return Status.MOVING
         }
         faceAhead(BwHuman.walkPitch())
+        // facing well off the way we're going (just turned a corner / finished a bridge): turn first, then
+        // walk (walking while turning around is how you step off the side of a 1-wide bridge)
+        val headYaw = Math.toDegrees(atan2(next.z + 0.5 - p.posZ, next.x + 0.5 - p.posX)).toFloat() - 90f
+        val headErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(headYaw - p.rotationYaw))
+        if (headErr > (if (narrow) 35f else 70f)) {
+            Movement.stopForward()
+            Movement.stopSprinting()
+            Movement.clearLeftRight()
+            return Status.MOVING
+        }
         Movement.startSprinting()
         if (narrow) {
             // stay on the centre line of the bridge
@@ -275,6 +311,8 @@ object Navigator {
     private var lastPlaced: BlockPos? = null
     private var ghosts = 0
     private var placedCount = 0
+
+    private var pillarLogAt = 0L
 
     /** The next path steps still need a bridge in this direction. */
     private fun stillBridging(f: BlockPos, d: EnumFacing): Boolean {
@@ -570,7 +608,7 @@ object Navigator {
         // greedy toward the target, but not so greedy it bridges past islands it could walk over
         val w = if (bridge) 2.0 else 1.3
         // (plus a little of the straight-line distance: a diagonal trip becomes a diagonal staircase)
-        fun h(p: BlockPos): Double = (abs(t.x - p.x) + abs(t.z - p.z)) * w + abs(t.y - p.y) * 0.5 +
+        fun h(p: BlockPos): Double = (abs(t.x - p.x) + abs(t.z - p.z)) * w + abs(t.y - p.y) * 1.5 +
             0.3 * sqrt(((t.x - p.x) * (t.x - p.x) + (t.z - p.z) * (t.z - p.z)).toDouble())
         fun goal(p: BlockPos): Boolean {
             val dx = t.x - p.x
@@ -590,7 +628,7 @@ object Navigator {
 
         val nowMs = System.currentTimeMillis()
         avoid.entries.removeIf { it.value < nowMs }
-        while (open.isNotEmpty() && expanded < 20000) {
+        while (open.isNotEmpty() && expanded < 30000) {
             val cur = open.poll()
             if ((best[cur.pos.toLong()] ?: Double.MAX_VALUE) < cur.g) continue
             expanded++
@@ -598,6 +636,16 @@ object Navigator {
             val ch = h(cur.pos)
             if (ch < closestH) { closestH = ch; closest = cur }
 
+            // build straight up one block (jump + place under us): costs a block and some time
+            if (bridge && cur.pos.y < t.y + 12 && passable(cur.pos.up(2)) && passable(cur.pos.up(3))) {
+                val up = cur.pos.up()
+                val key = up.toLong()
+                val g = cur.g + 3.5
+                if (!avoid.containsKey(key) && g < (best[key] ?: Double.MAX_VALUE)) {
+                    best[key] = g
+                    open.add(Node(up, g, g + h(up), cur, cur.dir, true))
+                }
+            }
             for (d in DIRS) {
                 val n = cur.pos.offset(d)
                 val turn = if (cur.dir != null && cur.dir != d) (if (cur.bridged) 0.15 else 0.4) else 0.0
