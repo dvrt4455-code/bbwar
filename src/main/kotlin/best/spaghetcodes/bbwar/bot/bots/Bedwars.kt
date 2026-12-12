@@ -582,16 +582,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val f = BwWorld.feet()
         val ahead = f.offset(p.horizontalFacing)
 
-        // edge ahead: sneak (sneaking can't walk off an edge)
+        // edge ahead: stop rather than walk off (no crouch-walking)
         val edge = !BwWorld.solid(ahead.down()) && !BwWorld.solid(ahead.down(2))
-        if (edge) {
-            Movement.stopSprinting()
-            Movement.startSneaking()
-        } else {
-            Movement.stopSneaking()
-            Movement.startSprinting()
-        }
-        Movement.startForward()
+        Movement.stopSneaking()
+        Movement.startSprinting()
+        if (edge) Movement.stopForward() else Movement.startForward()
 
         // something in the way: hop a 1-block step, sidestep anything taller
         val blocked = BwWorld.solid(ahead) || BwWorld.solid(ahead.up())
@@ -972,25 +967,19 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             bridgeFight(enemy0, dist)
             return
         }
-        // careful near edges: sneak there so knockback / walking doesn't drop us into the void
-        val f = BwWorld.feet()
-        val edge = listOf(f.north(), f.south(), f.east(), f.west()).any { !BwWorld.solid(it.down()) }
-        if (edge) {
-            Movement.stopSprinting()
-            Movement.startSneaking()
-        } else {
-            Movement.stopSneaking()
-            Movement.startSprinting()
-        }
+        // no crouching (it's slow and gives up the fight): sprint, and just never step or strafe into a drop
+        Movement.stopSneaking()
+        Movement.startSprinting()
+        val safeAhead = groundToward(0f)
         if (!tapping) {
-            if (dist > MeleeBrain.comboStopDist) Movement.startForward() else Movement.stopForward()
+            if (dist > MeleeBrain.comboStopDist && safeAhead) Movement.startForward() else Movement.stopForward()
         }
-        // strafe like a player (committed, late reactions, the odd fake) but never toward an edge
+        // strafe like a player (committed, late reactions, the odd fake), only to a side that has ground
         val enemy = opponent()
-        if (!edge && enemy != null) {
+        if (enemy != null) {
             when (MeleeBrain.strafe(mc.thePlayer, MeleeBrain.awayFromTheirAim(mc.thePlayer, enemy), true)) {
-                -1 -> { Movement.stopRight(); Movement.startLeft() }
-                1 -> { Movement.stopLeft(); Movement.startRight() }
+                -1 -> if (groundToward(-90f)) { Movement.stopRight(); Movement.startLeft() } else Movement.clearLeftRight()
+                1 -> if (groundToward(90f)) { Movement.stopLeft(); Movement.startRight() } else Movement.clearLeftRight()
                 else -> Movement.clearLeftRight()
             }
         } else {
@@ -1033,16 +1022,27 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                      else (if (e.posZ > p.posZ) EnumFacing.SOUTH else EnumFacing.NORTH)
         val groundAhead = BwWorld.solid(f.down().offset(toward))
         if (!groundAhead) {
-            // the bridge ends in front of us (they're past a gap / we're at the tip): don't walk off
+            // the bridge ends in front of us (they're past a gap / we're at the tip): don't walk off, let them come
             Movement.stopForward()
-            Movement.stopSprinting()
-            Movement.startSneaking()
             return
         }
         Movement.startSprinting()
         if (!tapping) {
             if (dist > MeleeBrain.comboStopDist) Movement.startForward() else Movement.stopForward()
         }
+    }
+
+    /**
+     * Is there ground a step away in this direction (degrees from where we face: 0 ahead, -90 left, 90 right)?
+     * A drop of 1-2 blocks is fine; only the void / a big fall counts as no ground.
+     */
+    private fun groundToward(offsetDeg: Float): Boolean {
+        val p = mc.thePlayer
+        val yaw = Math.toRadians((p.rotationYaw + offsetDeg).toDouble())
+        val x = p.posX - Math.sin(yaw) * 0.9
+        val z = p.posZ + Math.cos(yaw) * 0.9
+        val b = BlockPos(x, p.posY - 0.5, z)
+        return BwWorld.solid(b) || BwWorld.solid(b.down()) || BwWorld.solid(b.down(2))
     }
 
     /** Press A or D to move toward a world-space direction (sideways relative to where we face). */
