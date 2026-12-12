@@ -188,7 +188,7 @@ object Navigator {
         if (bridging) {
             bridging = false
             bridgeDir = null
-            lastBridgeDir = null
+            lastHeading = null
             DebugLog.event("bedwars bridge: done, $placedCount placed so far, $ghosts removed by the server")
             Movement.stopBackward()
             Movement.stopSneaking()
@@ -198,10 +198,28 @@ object Navigator {
 
         // ---- walking (or dropping down a ledge)
         // just run (also along 1-wide bridges: crouch-walking there is slow and looks odd)
-        faceAhead(BwHuman.walkPitch())
         Movement.stopSneaking()
+        val narrow = DIRS.any { !BwWorld.solid(next.down().offset(it)) } || DIRS.any { !BwWorld.solid(f.down().offset(it)) }
+        val cur = path[idx]
+        val prevDir = if (idx > 0) BwWorld.stepToward(path[idx - 1], cur.x, cur.z) else null
+        val cornerDist = sqrt((cur.x + 0.5 - p.posX) * (cur.x + 0.5 - p.posX) + (cur.z + 0.5 - p.posZ) * (cur.z + 0.5 - p.posZ))
+        if (narrow && prevDir != null && prevDir != dir && cornerDist > 0.22) {
+            // a corner on a narrow bridge: get onto the middle of the corner block first, then turn
+            val yaw = Math.toDegrees(atan2(cur.z + 0.5 - p.posZ, cur.x + 0.5 - p.posX)).toFloat() - 90f
+            BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
+            Movement.stopSprinting()
+            Movement.clearLeftRight()
+            Movement.startForward()
+            return Status.MOVING
+        }
+        faceAhead(BwHuman.walkPitch())
         Movement.startSprinting()
-        val narrow = DIRS.any { !BwWorld.solid(next.down().offset(it)) }
+        if (narrow) {
+            // stay on the centre line of the bridge
+            val side = if (dir.axis == EnumFacing.Axis.X) p.posZ - (next.z + 0.5) else p.posX - (next.x + 0.5)
+            if (abs(side) > 0.18) strafeToward(if (dir.axis == EnumFacing.Axis.Z) -side else 0.0, if (dir.axis == EnumFacing.Axis.X) -side else 0.0)
+            else Movement.clearLeftRight()
+        } else Movement.clearLeftRight()
         if (sprintJumping && !narrow && p.onGround && dist > 5 && straightAhead(4)) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         Movement.startForward()
         return Status.MOVING
@@ -212,7 +230,6 @@ object Navigator {
     private var bridgeDir: EnumFacing? = null
     private var crouchedAt = 0L
     private var lastPlaceAt = 0L
-    private var lastBridgeDir: EnumFacing? = null
     private var bridgeYawOff = 0f
     private var bridgePitch = 81f
     private var crouchTicks = 0
@@ -240,39 +257,49 @@ object Navigator {
         }
         BwWorld.holdBlocks()
         val f = BwWorld.feet()
-        // the block we're on (or hanging from): the last solid one under us, going backwards along d
+        // the block we're on (or hanging from), and where the next block goes
         var s = f.down()
         if (!BwWorld.solid(s)) s = s.offset(d.opposite)
         if (!BwWorld.solid(s)) {
-            // nothing under us at all (falling / knocked off): nothing to do here
             Movement.stopBackward()
-            return Status.MOVING
+            return Status.MOVING // nothing under us (knocked off / falling)
         }
         while (BwWorld.solid(s.offset(d)) && s.distanceSq(f.down()) < 4.0) s = s.offset(d)
-        val t = s.offset(d) // where the next block goes
+        val t = s.offset(d)
 
-        // how far past the edge of s our centre is (positive = over the void)
+        // how far past the edge of s (toward t) our centre is: positive = hanging over the void
         val along = p.posX * d.frontOffsetX + p.posZ * d.frontOffsetZ
         val edge = (s.x + 0.5) * d.frontOffsetX + (s.z + 0.5) * d.frontOffsetZ + 0.5
         val over = along - edge
 
-        // a steady angle: facing straight back (fixed yaw), looking down. Once we hang past the edge the
-        // pitch settles where the crosshair is on the middle of the block's side (it barely moves after that).
+        // straight or diagonal? (a diagonal bridge alternates two directions: build it walking diagonally)
+        val diag = diagonalPartner(d)
+        val hx = d.frontOffsetX + (diag?.frontOffsetX ?: 0)
+        val hz = d.frontOffsetZ + (diag?.frontOffsetZ ?: 0)
+        val heading = Pair(hx, hz)
         val now = System.currentTimeMillis()
-        if (d != lastBridgeDir) {
-            lastBridgeDir = d
+        if (heading != lastHeading) {
+            lastHeading = heading
             bridgeYawOff = RandomUtils.randomDoubleInRange(-1.0, 1.0).toFloat()
-            bridgePitch = RandomUtils.randomDoubleInRange(80.8, 81.8).toFloat()
-            DebugLog.event("bedwars bridge: going ${d.name.lowercase()} (${BwWorld.blockCount()} blocks)")
+            bridgePitch = RandomUtils.randomDoubleInRange(79.0, 80.5).toFloat()
+            DebugLog.event("bedwars bridge: ${if (diag != null) "diagonal " else ""}${d.name.lowercase()}${if (diag != null) "+" + diag.name.lowercase() else ""} (${BwWorld.blockCount()} blocks)")
         }
-        val travelYaw = Math.toDegrees(atan2(d.frontOffsetZ.toDouble(), d.frontOffsetX.toDouble())).toFloat() - 90f
+        val travelYaw = Math.toDegrees(atan2(hz.toDouble(), hx.toDouble())).toFloat() - 90f
         val wantYaw = travelYaw + 180f + bridgeYawOff
-        val eyeY = p.posY + p.getEyeHeight()
-        val wantPitch = if (over > 0.1) {
-            Math.toDegrees(atan2(eyeY - (s.y + 0.5), over)).toFloat().coerceIn(80f, 86f)
-        } else bridgePitch
         val yawErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(wantYaw - p.rotationYaw))
-        BwAim.turnTo(wantYaw, wantPitch, if (yawErr > 8f) 18f else 3.5f)
+        val facePoint = net.minecraft.util.Vec3(s.x + 0.5 + d.frontOffsetX * 0.5, s.y + 0.5, s.z + 0.5 + d.frontOffsetZ * 0.5)
+        if (over > 0.05 && yawErr < 50f) {
+            if (diag == null) {
+                // straight: keep the yaw, let the pitch settle on the middle of the block's side
+                val eyeY = p.posY + p.getEyeHeight()
+                val wantPitch = Math.toDegrees(atan2(eyeY - (s.y + 0.5), over)).toFloat().coerceIn(79f, 86f)
+                BwAim.turnTo(wantYaw, wantPitch, 4f)
+            } else {
+                BwAim.lookAt(facePoint, 7f) // diagonal: small turns onto whichever side is next
+            }
+        } else {
+            BwAim.turnTo(wantYaw, bridgePitch, if (yawErr > 8f) 18f else 3.5f)
+        }
 
         // did the server take back the last block (a ghost block)? log it, then just place it again
         val lp = lastPlaced
@@ -282,25 +309,23 @@ object Navigator {
             lastPlaced = null
         } else if (lp != null && now - lastPlaceAt >= 1500) lastPlaced = null
 
-        // walk backwards; crouch once past the edge (can't fall), un-crouch as soon as the block is down
+        // speed bridge: walk backwards UN-crouched, crouch only right at the edge, place, un-crouch, repeat
         Movement.stopForward()
         Movement.stopSprinting()
         Movement.startBackward()
-        if (!BwWorld.solid(t) && over > 0.0) {
+        if (!BwWorld.solid(t) && over > -0.03) {
             if (!Movement.sneaking()) crouchTicks = 0
             Movement.startSneaking()
             crouchTicks++
-        } else if (BwWorld.solid(t)) {
+        } else {
             Movement.stopSneaking()
             crouchTicks = 0
         }
 
-        // place only when clearly past the edge and crouched for a couple of ticks (so the server already has
-        // us there and crouched), and only with the crosshair on that face. Placing earlier gets the block
-        // removed again by the server.
-        if (!BwWorld.solid(t) && placeCooldown == 0 && over >= 0.17 && crouchTicks >= 2) {
+        // place once clearly past the edge and crouched (the server has us there), crosshair on the face
+        if (!BwWorld.solid(t) && placeCooldown == 0 && over >= 0.13 && crouchTicks >= 1) {
             if (BwActions.clickFace(s, d)) {
-                placeCooldown = 2
+                placeCooldown = 1
                 lastProgressAt = now
                 lastPlaceAt = now
                 lastPlaced = t
@@ -308,20 +333,54 @@ object Navigator {
             }
         }
 
-        // stay in the middle of the bridge: strafe back toward the centre line
-        val side = if (d.axis == EnumFacing.Axis.X) p.posZ - (s.z + 0.5) else p.posX - (s.x + 0.5)
-        if (abs(side) > 0.25) {
-            // left of the player (in world terms) given its yaw
-            val yawR = Math.toRadians(p.rotationYaw.toDouble())
-            val leftX = Math.cos(yawR)
-            val leftZ = Math.sin(yawR)
-            val wantX = if (d.axis == EnumFacing.Axis.Z) -side else 0.0
-            val wantZ = if (d.axis == EnumFacing.Axis.X) -side else 0.0
-            if (wantX * leftX + wantZ * leftZ > 0) { Movement.stopRight(); Movement.startLeft() } else { Movement.stopLeft(); Movement.startRight() }
-        } else {
-            Movement.clearLeftRight()
-        }
+        // straight bridges: stay on the centre line
+        if (diag == null) {
+            val side = if (d.axis == EnumFacing.Axis.X) p.posZ - (s.z + 0.5) else p.posX - (s.x + 0.5)
+            if (abs(side) > 0.22) {
+                strafeToward(if (d.axis == EnumFacing.Axis.Z) -side else 0.0, if (d.axis == EnumFacing.Axis.X) -side else 0.0)
+            } else Movement.clearLeftRight()
+        } else Movement.clearLeftRight()
         return Status.MOVING
+    }
+
+    private var lastHeading: Pair<Int, Int>? = null
+
+    /** If the next path steps alternate between d and one other direction, that direction (diagonal bridge). */
+    private fun diagonalPartner(d: EnumFacing): EnumFacing? {
+        if (idx + 1 >= path.size) return null
+        var other: EnumFacing? = null
+        var changes = 0
+        var prev: EnumFacing? = null
+        for (k in idx until minOf(idx + 6, path.size - 1)) {
+            val a = path[k]
+            val b2 = path[k + 1]
+            val dir = BwWorld.stepToward(a, b2.x, b2.z) ?: continue
+            if (dir != d) {
+                if (other == null) other = dir else if (other != dir) return null
+            }
+            if (prev != null && prev != dir) changes++
+            prev = dir
+        }
+        return if (other != null && other.axis != d.axis && changes >= 2) other else null
+    }
+
+    /** Press A or D to move toward a world-space direction (sideways relative to where we face). */
+    private fun strafeToward(wantX: Double, wantZ: Double) {
+        val yawR = Math.toRadians(mc.thePlayer.rotationYaw.toDouble())
+        val leftX = Math.cos(yawR)
+        val leftZ = Math.sin(yawR)
+        if (wantX * leftX + wantZ * leftZ > 0) { Movement.stopRight(); Movement.startLeft() } else { Movement.stopLeft(); Movement.startRight() }
+    }
+
+    /** True while we're in the middle of building a bridge. */
+    fun isBridging(): Boolean = bridging && target != null
+
+    /** Throw the current path away (we moved somewhere it doesn't expect, e.g. after towering up). */
+    fun replan() {
+        path = emptyList()
+        bridging = false
+        bridgeDir = null
+        lastHeading = null
     }
 
     private fun noBlocks(): Status {
@@ -386,7 +445,9 @@ object Navigator {
         idx = 0
         // greedy toward the target, but not so greedy it bridges past islands it could walk over
         val w = if (bridge) 2.4 else 1.3
-        fun h(p: BlockPos): Double = (abs(t.x - p.x) + abs(t.z - p.z)) * w + abs(t.y - p.y) * 0.5
+        // (plus a little of the straight-line distance: a diagonal trip becomes a diagonal staircase)
+        fun h(p: BlockPos): Double = (abs(t.x - p.x) + abs(t.z - p.z)) * w + abs(t.y - p.y) * 0.5 +
+            0.3 * sqrt(((t.x - p.x) * (t.x - p.x) + (t.z - p.z) * (t.z - p.z)).toDouble())
         fun goal(p: BlockPos): Boolean {
             val dx = t.x - p.x
             val dz = t.z - p.z
@@ -413,7 +474,7 @@ object Navigator {
 
             for (d in DIRS) {
                 val n = cur.pos.offset(d)
-                val turn = if (cur.dir != null && cur.dir != d) (if (cur.bridged) 3.0 else 0.4) else 0.0
+                val turn = if (cur.dir != null && cur.dir != d) (if (cur.bridged) 0.15 else 0.4) else 0.0
                 var to: BlockPos? = null
                 var cost = 0.0
                 var bridged = false

@@ -99,6 +99,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var ownBed: BlockPos? = null
     private val enemyBeds = ArrayList<BlockPos>()
     private val enemyBases = ArrayList<BlockPos>() // where each enemy base is (kept after its bed is gone)
+    private val seenBeds = HashSet<BlockPos>()     // bed blocks we've actually seen (a guess isn't one)
+    private val goneBeds = HashSet<BlockPos>()     // beds we know are gone
     private var huntBase = 0
     private var targetBed: BlockPos? = null
     private var generator: BlockPos? = null
@@ -137,6 +139,14 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 ownBedGone = true
                 DebugLog.event("bedwars: our bed was destroyed")
             }
+            // we broke one (the bed block may never have been visible to us)
+            t.contains("BED DESTRUCTION") && mc.thePlayer != null && t.contains(mc.thePlayer.name) -> {
+                val b = targetBed
+                if (b != null) {
+                    goneBeds.add(b)
+                    DebugLog.event("bedwars: chat says we broke the bed at $b")
+                }
+            }
             // Hypixel's AFK warning: move a little (forward, right, left, back) like the reference bot
             t.contains("You will be afk") -> {
                 DebugLog.event("bedwars: afk warning, moving")
@@ -164,11 +174,15 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         ownBed = null
         enemyBeds.clear()
         enemyBases.clear()
+        seenBeds.clear()
+        goneBeds.clear()
         huntBase = 0
         repositionTo = null
         targetBed = null
         generator = null
         ownBedGone = false
+        chasing = false
+        towering = false
         genSearchStart = 0L
         placed.clear()
         Navigator.canBreak = { canBreak(it) }
@@ -278,6 +292,25 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (fighting) {
             fight(enemyDist)
             return
+        }
+
+        // someone at our base (going for our bed) while we're around: go get them. And anyone close on open
+        // ground we can just run at: go fight them instead of letting them walk up to us
+        if (DuckDueller.config?.bedwarsFight != false && enemy != null && step != Step.SHOPPING && step != Step.FIND_GEN) {
+            val home = ownBed ?: generator
+            val atOurBase = home != null && !ownBedGone && enemy.getDistanceSq(home) < 20.0 * 20.0 && p.getDistanceSq(home) < 50.0 * 50.0
+            val runnable = enemyDist < 16f && abs(enemy.posY - p.posY) < 2.5 && groundBetween(enemy)
+            if (atOurBase || runnable) {
+                if (!chasing) DebugLog.event("bedwars: going for ${enemy.name} (${if (atOurBase) "at our base" else "close by"}, ${"%.1f".format(enemyDist)} blocks)")
+                chasing = true
+                chase(enemy)
+                return
+            }
+        }
+        if (chasing) {
+            chasing = false
+            Navigator.stop()
+            Movement.clearAll()
         }
 
         when (step) {
@@ -628,15 +661,16 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     /** Next enemy bed that's still standing, or hunt players. */
     private fun nextTarget(): Step {
         val s = spawn
-        enemyBeds.removeAll { mc.theWorld.isBlockLoaded(it) && Navigator.distTo(it) < 60 && refineBed(it) == null }
+        enemyBeds.removeAll { it in goneBeds }
         targetBed = if (s != null) enemyBeds.minByOrNull { Navigator.distTo(it) } else enemyBeds.firstOrNull()
         return if (targetBed != null) Step.TO_BED else Step.HUNT
     }
 
     private fun toBed() {
         var bed = targetBed ?: run { go(nextTarget()); return }
+        if (BwWorld.isBed(bed)) seenBeds.add(bed)
         // a guessed spot: snap to the real bed as soon as we can see it
-        if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed) && Navigator.distTo(bed) < 60) {
+        if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed) && Navigator.distTo(bed) < 40) {
             val real = refineBed(bed)
             if (real != null && real != bed) {
                 DebugLog.event("bedwars: bed guess $bed -> real bed $real")
@@ -644,13 +678,19 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 enemyBeds.add(real)
                 targetBed = real
                 bed = real
+                seenBeds.add(real)
             }
         }
-        if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed) && Navigator.distTo(bed) < 60) {
+        // a bed we SAW that's gone now (someone else broke it): next one. A guess we can't see is NOT gone:
+        // it may just be covered by its defence (we find out when we get there and dig)
+        if (bed in seenBeds && mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed)) {
             ChatUtils.info("Bed Wars: that bed is gone already")
+            goneBeds.add(bed)
             go(nextTarget())
             return
         }
+        // someone waiting at the end of our bridge to knock us off: build up above them first
+        if (towerAbove()) return
         Navigator.goTo(bed, 2.5, true)
         when (Navigator.tick()) {
             Navigator.Status.ARRIVED -> go(Step.BREAK_BED)
@@ -674,13 +714,37 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val bed = targetBed ?: run { go(nextTarget()); return }
         val p = mc.thePlayer
         val now = System.currentTimeMillis()
+        if (BwWorld.isBed(bed)) seenBeds.add(bed)
         if (!BwWorld.isBed(bed)) {
-            ChatUtils.info("Bed Wars: bed broken!")
-            DebugLog.event("bedwars: broke the bed at $bed")
-            Movement.clearAll()
-            repositionTo = null
-            go(nextTarget())
-            return
+            val real = refineBed(bed)
+            if (real != null && real != bed) {
+                DebugLog.event("bedwars: the bed is at $real (not $bed)")
+                enemyBeds.remove(bed); enemyBeds.add(real)
+                targetBed = real
+                seenBeds.add(real)
+                return
+            }
+            if (bed in seenBeds) {
+                ChatUtils.info("Bed Wars: bed broken!")
+                DebugLog.event("bedwars: broke the bed at $bed")
+                goneBeds.add(bed)
+                Movement.clearAll()
+                repositionTo = null
+                go(nextTarget())
+                return
+            }
+            // never saw a bed here: it's probably buried in its defence. Dig the defence around the spot
+            val cover = coverAround(bed)
+            if (cover != null && Navigator.distTo(bed) <= 4.5) {
+                BwActions.mine(cover)
+                return
+            }
+            if (cover == null) {
+                DebugLog.event("bedwars: no bed and no defence at $bed: it's gone")
+                goneBeds.add(bed)
+                go(nextTarget())
+                return
+            }
         }
         // moving to another side of the bed (this side was blocked by something we can't break)
         val r = repositionTo
@@ -735,6 +799,20 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         BwActions.mine(mineAt)
     }
 
+    /** The nearest breakable defence block around a bed spot we can't see a bed at (it's under them). */
+    private fun coverAround(spot: BlockPos): BlockPos? {
+        var best: BlockPos? = null
+        var bestD = Double.MAX_VALUE
+        val eyes = BwWorld.eyes()
+        for (dx in -3..3) for (dy in -1..3) for (dz in -3..3) {
+            val b = spot.add(dx, dy, dz)
+            if (!BwWorld.solid(b) || !canBreak(b)) continue
+            val d = eyes.distanceTo(BwWorld.center(b)) + b.distanceSq(spot) * 0.3
+            if (d < bestD) { bestD = d; best = b }
+        }
+        return best
+    }
+
     /** Go round to the next side of the bed (north, east, south, west, then on top). */
     private fun nextSide(bed: BlockPos) {
         val sides = listOf(bed.north(2), bed.east(2), bed.south(2), bed.west(2), bed.up(2))
@@ -774,6 +852,64 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         Navigator.goTo(BlockPos(enemy.posX, enemy.posY, enemy.posZ), 3.0, true)
         if (Navigator.tick() == Navigator.Status.NO_BLOCKS) go(Step.HOME)
+    }
+
+    private var chasing = false
+
+    /** Run at them on open ground, or path (bridging if needed) to them. The fight takes over at ~6 blocks. */
+    private fun chase(enemy: EntityPlayer) {
+        val p = mc.thePlayer
+        if (groundBetween(enemy) && abs(enemy.posY - p.posY) < 2.5) {
+            Navigator.stop()
+            BwAim.lookAt(Vec3(enemy.posX, enemy.posY + enemy.eyeHeight * 0.9, enemy.posZ), 20f)
+            Movement.stopSneaking()
+            Movement.startSprinting()
+            Movement.startForward()
+            return
+        }
+        Navigator.goTo(BlockPos(enemy.posX, enemy.posY, enemy.posZ), 2.5, true)
+        Navigator.tick()
+    }
+
+    // ------------------------------------------------------------------ towering up
+
+    private var towering = false
+    private var towerTo = 0
+
+    /**
+     * Bridging toward someone who's standing at the end waiting to hit us off: build straight up a few blocks
+     * first, then carry on bridging from up there (we come in above them, they can't knock us off as easily).
+     */
+    private fun towerAbove(): Boolean {
+        val p = mc.thePlayer
+        val e = opponent()
+        if (towering) {
+            if (e == null || BwWorld.feet().y >= towerTo || BwWorld.blockCount() < 8) {
+                towering = false
+                Movement.clearAll()
+                Navigator.replan()
+                DebugLog.event("bedwars: towered up to y=${BwWorld.feet().y}, bridging on from here")
+                return false
+            }
+            BwActions.pillarUp()
+            return true
+        }
+        if (e == null || !Navigator.isBridging() || !e.onGround || BwWorld.blockCount() < 24) return false
+        val dx = e.posX - p.posX
+        val dz = e.posZ - p.posZ
+        val flat = Math.sqrt(dx * dx + dz * dz)
+        if (flat > 14 || flat < 4) return false
+        // they're ahead of us (toward where we're going) and not already below us by a lot
+        val bed = targetBed ?: return false
+        val tx = bed.x + 0.5 - p.posX
+        val tz = bed.z + 0.5 - p.posZ
+        if (dx * tx + dz * tz <= 0) return false
+        if (p.posY > e.posY + 2.5) return false
+        towering = true
+        towerTo = (e.posY + 3).toInt().coerceAtMost(BwWorld.feet().y + 5)
+        Navigator.stop()
+        DebugLog.event("bedwars: ${e.name} is waiting ahead, building up to y=$towerTo")
+        return true
     }
 
     /** Solid ground all along the straight line to them, and nothing in the way (safe to just run). */
@@ -888,5 +1024,6 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (s == Step.TO_SHOP) shopTripStart = 0L
         step = s
         if (s == Step.TO_BED) stuckCount = 0
+        if (s != Step.TO_BED) towering = false
     }
 }
