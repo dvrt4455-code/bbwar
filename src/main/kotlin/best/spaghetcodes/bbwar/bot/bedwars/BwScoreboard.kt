@@ -58,6 +58,12 @@ object BwScoreboard {
         }
     }
 
+    /** Our own team's colour code (the line marked YOU). */
+    fun ourCode(): Char? = teams.values.firstOrNull { it.us }?.code
+
+    /** The colour code in a mob's name tag (Dream Defenders / Bedbugs are named in their team's colour). */
+    fun nameCode(s: String): Char? = firstColour(s)
+
     fun reset() { teams = emptyMap(); logged.clear(); votes.clear() }
 
     /** The team colour code of a player (from their name tag's team prefix). */

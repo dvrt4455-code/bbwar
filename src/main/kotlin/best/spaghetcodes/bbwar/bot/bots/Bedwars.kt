@@ -375,6 +375,20 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         if (!fighting && step != Step.SHOPPING && step != Step.SORT && lootShopping()) return
 
+        // an enemy team's Dream Defender (iron golem) or Bedbug (silverfish) on us: fight it (when no player
+        // is in our face)
+        val mob = hostileMob()
+        if (mob != null) {
+            val pe = opponent()
+            if (pe == null || p.getDistanceToEntity(pe) > 4f) {
+                fightMob(mob)
+                return
+            }
+        } else if (mobLogged != null) {
+            mobLogged = null
+            Mouse.stopLeftAC()
+        }
+
         // at their bed: keep breaking it, or fight?
         if (step == Step.BREAK_BED && opponent() != null && commitToBed()) {
             if (fighting) stopFight()
@@ -1456,6 +1470,56 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * Hurt and an enemy is coming (but not hitting us yet): eat a golden apple now so the fight starts at
      * full health. Steps back from them while eating if there's ground behind.
      */
+    private var mobLogged: net.minecraft.entity.Entity? = null
+
+    /**
+     * The nearest enemy base mob within 5 blocks: an iron golem (Dream Defender) or silverfish (Bedbug) that isn't
+     * ours. Ours: its name tag is in our team colour, or (no colour to go by) it's by our own bed and hasn't hit us.
+     */
+    private fun hostileMob(): net.minecraft.entity.EntityLivingBase? {
+        val p = mc.thePlayer
+        val ours = BwScoreboard.ourCode()
+        var best: net.minecraft.entity.EntityLivingBase? = null
+        var bestD = 5.0 * 5.0
+        for (e in mc.theWorld.loadedEntityList) {
+            if (e !is net.minecraft.entity.monster.EntityIronGolem && e !is net.minecraft.entity.monster.EntitySilverfish) continue
+            val m = e as net.minecraft.entity.EntityLivingBase
+            if (m.isDead || m.health <= 0f) continue
+            val d = p.getDistanceSqToEntity(m)
+            if (d > bestD || abs(m.posY - p.posY) > 3) continue
+            val code = if (m.hasCustomName()) BwScoreboard.nameCode(m.customNameTag) else null
+            val home = ownBed
+            val friendly = when {
+                code != null && ours != null -> code == ours
+                else -> home != null && m.getDistanceSq(home) < 25.0 * 25.0 && p.hurtTime == 0
+            }
+            if (friendly) continue
+            bestD = d
+            best = m
+        }
+        return best
+    }
+
+    private fun fightMob(m: net.minecraft.entity.EntityLivingBase) {
+        val p = mc.thePlayer
+        if (mobLogged !== m) {
+            mobLogged = m
+            if (fighting) stopFight()
+            Navigator.stop()
+            DebugLog.event("bedwars: fighting a ${if (m is net.minecraft.entity.monster.EntityIronGolem) "Dream Defender (iron golem)" else "Bedbug (silverfish)"} ${"%.1f".format(p.getDistanceToEntity(m))} blocks away")
+        }
+        if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
+        BwAim.lookAt(Vec3(m.posX, m.posY + m.height * 0.6, m.posZ), 25f)
+        Movement.stopSneaking()
+        Movement.clearLeftRight()
+        val d = p.getDistanceToEntity(m)
+        // golems hit hard and throw you up: hit and keep a little room (never toward the void)
+        if (d > 2.6f && groundToward(0f)) { Movement.startForward(); Movement.startSprinting() }
+        else Movement.stopForward()
+        if (d < 1.6f && groundToward(180f)) Movement.startBackward() else Movement.stopBackward()
+        if (d <= 3.2f) Mouse.startLeftAC() else Mouse.stopLeftAC()
+    }
+
     private var retreating = false
     private var retreatStart = 0L
 
