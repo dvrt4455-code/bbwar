@@ -154,7 +154,8 @@ object Navigator {
         }
         val next = path[idx + 1]
         // ---- build straight up (the route climbs here): stand in the middle, jump, place under our feet
-        if (next.x == f.x && next.z == f.z && next.y > f.y) {
+        if (next.x == f.x && next.z == f.z && next.y == f.y + 1 && (p.onGround || p.motionY > -0.1) &&
+            (BwWorld.solid(f.down()) || p.motionY > 0)) {
             if (BwWorld.blockCount() == 0) return noBlocks()
             if (bridging) { bridging = false; bridgeDir = null; lastHeading = null }
             Movement.stopForward(); Movement.stopBackward(); Movement.stopSprinting(); Movement.stopSneaking()
@@ -282,17 +283,18 @@ object Navigator {
             if (err < (if (narrow) 35f else 70f)) Movement.startForward() else Movement.stopForward()
             return Status.MOVING
         }
-        faceAhead(BwHuman.walkPitch())
-        // facing well off the way we're going (just turned a corner / finished a bridge): turn first, then
-        // walk (walking while turning around is how you step off the side of a 1-wide bridge)
+        // facing well off the way we're going (just turned a corner / finished a bridge): turn first (toward
+        // the next step), then walk (walking while turning around is how you step off a 1-wide bridge)
         val headYaw = Math.toDegrees(atan2(next.z + 0.5 - p.posZ, next.x + 0.5 - p.posX)).toFloat() - 90f
         val headErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(headYaw - p.rotationYaw))
         if (headErr > (if (narrow) 35f else 70f)) {
+            BwAim.turnTo(headYaw, BwHuman.walkPitch(), 20f)
             Movement.stopForward()
             Movement.stopSprinting()
             Movement.clearLeftRight()
             return Status.MOVING
         }
+        faceAhead(BwHuman.walkPitch())
         Movement.startSprinting()
         if (narrow) {
             // stay on the centre line of the bridge
@@ -319,6 +321,9 @@ object Navigator {
     private var placedCount = 0
 
     private var pillarLogAt = 0L
+
+    /** Until then, routes don't drop more than 2 blocks (we just built up on purpose: stay up there). */
+    var noBigDropsUntil = 0L
 
     /** The next path steps still need a bridge in this direction. */
     private fun stillBridging(f: BlockPos, d: EnumFacing): Boolean {
@@ -664,7 +669,8 @@ object Navigator {
                     to = n.up(); cost = 1.6 // step up (jump)
                 } else if (passable(n) && passable(n.up())) {
                     // drop down onto lower ground? (up to 6 blocks: a little fall damage beats a long bridge)
-                    for (k in 1..6) {
+                    val maxDrop = if (System.currentTimeMillis() < noBigDropsUntil) 2 else 6
+                    for (k in 1..maxDrop) {
                         val dn = n.down(k)
                         if (!passable(dn)) break
                         if (standable(dn)) { to = dn; cost = if (k <= 3) 1.0 + k * 0.6 else 2.0 + k; break }

@@ -1055,6 +1055,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     // ------------------------------------------------------------------ towering up
 
     private var towering = false
+    private var lastTowerAt = 0L
     private var towerTo = 0
 
     /**
@@ -1069,6 +1070,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 towering = false
                 Movement.clearAll()
                 Navigator.replan()
+                Navigator.noBigDropsUntil = System.currentTimeMillis() + 20000
                 DebugLog.event("bedwars: towered up to y=${BwWorld.feet().y}, bridging on from here")
                 return false
             }
@@ -1086,6 +1088,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val tz = bed.z + 0.5 - p.posZ
         if (dx * tx + dz * tz <= 0) return false
         if (p.posY > e.posY + 2.5) return false
+        // once per approach (not up and up while they pillar too)
+        if (System.currentTimeMillis() - lastTowerAt < 25000) return false
+        lastTowerAt = System.currentTimeMillis()
         towering = true
         towerTo = (e.posY + 3).toInt().coerceAtMost(BwWorld.feet().y + 5)
         Navigator.stop()
