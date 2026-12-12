@@ -257,10 +257,16 @@ object Navigator {
             if (far != null) {
                 val yaw = Math.toDegrees(atan2(far.z + 0.5 - p.posZ, far.x + 0.5 - p.posX)).toFloat() - 90f
                 BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
-                Movement.startSprinting()
                 Movement.clearLeftRight()
+                val farErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
+                if (farErr > 70f) { // a big turn: turn first, then run
+                    Movement.stopForward()
+                    Movement.stopSprinting()
+                    return Status.MOVING
+                }
+                Movement.startSprinting()
                 Movement.startForward()
-                if (p.onGround && dist > 4 && sqrt((far.x + 0.5 - p.posX) * (far.x + 0.5 - p.posX) + (far.z + 0.5 - p.posZ) * (far.z + 0.5 - p.posZ)) > 3.5 &&
+                if (p.onGround && dist > 4 && farErr < 15f && sqrt((far.x + 0.5 - p.posX) * (far.x + 0.5 - p.posX) + (far.z + 0.5 - p.posZ) * (far.z + 0.5 - p.posZ)) > 3.5 &&
                     RandomUtils.randomIntInRange(0, 99) < 85) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
                 return Status.MOVING
             }
@@ -295,7 +301,7 @@ object Navigator {
             else Movement.clearLeftRight()
         } else Movement.clearLeftRight()
         // sprint-jump clear straight stretches: faster, like players move
-        if (!narrow && p.onGround && dist > 4 && straightAhead(3) && RandomUtils.randomIntInRange(0, 99) < 85) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
+        if (!narrow && p.onGround && dist > 4 && headErr < 15f && straightAhead(3) && RandomUtils.randomIntInRange(0, 99) < 85) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         Movement.startForward()
         return Status.MOVING
     }

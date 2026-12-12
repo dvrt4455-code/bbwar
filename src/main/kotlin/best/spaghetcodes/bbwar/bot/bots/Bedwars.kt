@@ -61,8 +61,13 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
     }
 
+    @Volatile private var defenceHitAt = 0L
+
     private fun notePlaced(pos: BlockPos?, block: Block?) {
         if (pos == null) return
+        val own = ownBed
+        if (own != null && (block == null || block == Blocks.air) && pos.distanceSq(own) <= 4.5 * 4.5 &&
+            mc.theWorld?.getBlockState(pos)?.block != Blocks.air) defenceHitAt = System.currentTimeMillis()
         if (block != null && block in SHOP_BLOCKS) placed.add(pos.toLong()) else placed.remove(pos.toLong())
     }
 
@@ -182,6 +187,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         targetBed = null
         generator = null
         ownBedGone = false
+        defending = false
+        defenceHitAt = 0L
         chasing = false
         guarding = false
         towering = false
@@ -304,6 +311,10 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // knocked off a bridge: clutch before anything else
         if (clutch()) return
 
+        checkOwnBed()
+        // hurt and someone's coming: eat a golden apple BEFORE the fight, not halfway through it
+        if (preHeal()) return
+
         // fighting comes first when someone is close
         val enemy = opponent()
         val enemyDist = if (enemy != null) p.getDistanceToEntity(enemy) else 999f
@@ -331,6 +342,24 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         //  someone bridging over to our island while we're home -> wait where their bridge lands, knock them off
         if (DuckDueller.config?.bedwarsFight != false && enemy != null && step != Step.SHOPPING && step != Step.FIND_GEN) {
             val home = ownBed ?: generator
+            // our bed at risk: an enemy near it (or its defence being broken) and we can get back in time
+            val raider = bedRaider()
+            if (raider != null && home != null && p.getDistanceSq(home) < 70.0 * 70.0 &&
+                (raider !== enemy || enemyDist > 6f)) {
+                if (!defending) {
+                    defending = true
+                    DebugLog.event("bedwars: our bed is at risk (${raider.name} ${"%.1f".format(Math.sqrt(raider.getDistanceSq(home)))} blocks from it), going back to defend")
+                    ChatUtils.info("Bed Wars: defending our bed from ${raider.name}")
+                }
+                chasing = true
+                guarding = false
+                chase(raider)
+                return
+            }
+            if (defending && raider == null) {
+                defending = false
+                DebugLog.event("bedwars: bed safe again")
+            }
             val atOurBed = home != null && !ownBedGone && enemy.getDistanceSq(home) < 10.0 * 10.0 &&
                 abs(enemy.posY - home.y) < 4 && p.getDistanceSq(home) < 40.0 * 40.0
             val sameLevel = abs(enemy.posY - p.posY) < 2.5
@@ -525,8 +554,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             saveGenerator(BwWorld.feet(), "picked up resources")
             return
         }
-        // 1) the drops show where it is
-        val s = spawn ?: BwWorld.feet()
+        // 1) the drops show where it is (look around where we stand: the game-start spot is the lobby box)
+        val s = BwWorld.feet()
         if (genWalkTarget == null) {
             val v = Vec3(s.x + 0.5, s.y.toDouble(), s.z + 0.5)
             val item = BwWorld.nearestItem("ingotIron", v, 20.0) ?: BwWorld.nearestItem("ingotGold", v, 20.0)
@@ -565,7 +594,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // stopped moving (edge / wall), or backing up for too long: give up and take where we are
         if (now - stillSince > 1200 || now - backingSince > 6000) {
             Movement.clearAll()
-            val g = generatorFromItems(s)
+            val g = generatorFromItems(BwWorld.feet())
             if (g != null) {
                 genWalkTarget = g // drops showed up meanwhile: walk there
                 return
@@ -1094,20 +1123,117 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private var eatingUntil = 0L
     private var lastEat = 0L
+    private var defending = false
+    private var knockLogged = false
+    private var lastBedCheck = 0L
+
+    /** An enemy at (or heading for) our bed: the closest one to it within 18 blocks, if it's still standing. */
+    private fun bedRaider(): EntityPlayer? {
+        if (ownBedGone) return null
+        val bed = ownBed ?: return null
+        val me = mc.thePlayer
+        var best: EntityPlayer? = null
+        var bestD = 18.0 * 18.0
+        val defenceBroken = System.currentTimeMillis() - defenceHitAt < 8000
+        for (e in mc.theWorld.playerEntities) {
+            if (e === me || e.isInvisible || e.isDead || e.health <= 0f || e.isSpectator) continue
+            if (me.isOnSameTeam(e) || sameArmorColor(me, e)) continue
+            if (e.name.contains("§") || mc.netHandler?.getPlayerInfo(e.uniqueID) == null) continue
+            val d = e.getDistanceSq(bed)
+            if (abs(e.posY - bed.y) > 8) continue
+            // right at it, or closer than 18 while the defence is being broken / they walk at it
+            val limit = if (defenceBroken) 18.0 * 18.0 else 12.0 * 12.0
+            if (d < limit && d < bestD) { bestD = d; best = e }
+        }
+        return best
+    }
+
+    /** Is our bed still there? (chat says so too, but a block check catches it if we missed the message) */
+    private fun checkOwnBed() {
+        val bed = ownBed ?: return
+        val now = System.currentTimeMillis()
+        if (ownBedGone || now - lastBedCheck < 1000) return
+        lastBedCheck = now
+        if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed)) {
+            ownBedGone = true
+            DebugLog.event("bedwars: our bed is gone (no bed at $bed): playing safe from now on")
+            ChatUtils.info("Bed Wars: our bed is gone - no respawns, playing safe")
+        }
+    }
+
+    /** HP under which we eat before / in a fight: higher once there are no respawns. */
+    private fun eatAt(): Float = if (ownBedGone) 14f else 12f
+
+    /**
+     * Hurt and an enemy is coming (but not hitting us yet): eat a golden apple now so the fight starts at
+     * full health. Steps back from them while eating if there's ground behind.
+     */
+    private fun preHeal(): Boolean {
+        val p = mc.thePlayer
+        val now = System.currentTimeMillis()
+        if (now < eatingUntil) {
+            Movement.stopForward()
+            Movement.stopSprinting()
+            if (groundToward(180f)) Movement.startBackward() else Movement.stopBackward()
+            return true
+        }
+        if (step == Step.SHOPPING || step == Step.FIND_GEN || Navigator.isBridging()) return false
+        if (eatingUntil != 0L) { eatingUntil = 0L; Movement.stopBackward() }
+        if (p.health > eatAt() || now - lastEat < 6000) return false
+        if (p.isPotionActive(net.minecraft.potion.Potion.regeneration)) return false
+        if (BwWorld.count("appleGold") == 0) return false
+        val e = opponent() ?: return false
+        val d = p.getDistanceToEntity(e)
+        if (d < 3.2f || d > 16f) return false // too close: no time, fight. Too far: no hurry
+        startEating("an enemy ${"%.1f".format(d)} blocks away")
+        return true
+    }
+
+    private fun startEating(why: String) {
+        val now = System.currentTimeMillis()
+        if (!BwWorld.hold("appleGold")) return
+        lastEat = now
+        val t = RandomUtils.randomIntInRange(1700, 1900)
+        eatingUntil = now + t + 150
+        Mouse.stopLeftAC()
+        Movement.stopForward()
+        Mouse.rClick(t)
+        DebugLog.event("bedwars: eating a golden apple at ${"%.1f".format(mc.thePlayer.health)} hp ($why)")
+    }
+
+    /**
+     * Where around them is the void (a drop with nothing under it)? The direction from them to it, or null.
+     * Knock them that way and they're gone.
+     */
+    private fun voidBeside(e: EntityPlayer): Vec3? {
+        var bx = 0.0
+        var bz = 0.0
+        var n = 0
+        for (i in 0 until 8) {
+            val a = Math.PI * 2 * i / 8
+            val dx = Math.cos(a)
+            val dz = Math.sin(a)
+            for (r in listOf(1.5, 2.5)) {
+                val b = BlockPos(e.posX + dx * r, e.posY - 0.5, e.posZ + dz * r)
+                var ground = false
+                for (k in 0..6) if (BwWorld.solid(b.down(k))) { ground = true; break }
+                if (!ground) { bx += dx; bz += dz; n++; break }
+            }
+        }
+        if (n == 0 || n >= 7) return null
+        val len = Math.sqrt(bx * bx + bz * bz)
+        if (len < 0.3) return null
+        return Vec3(bx / len, 0.0, bz / len)
+    }
 
     private fun fight(dist: Float) {
         val now = System.currentTimeMillis()
         if (now < eatingUntil) return // eating: hold still-ish, don't swap items
         // low: eat a golden apple (not in the middle of a combo, and not too often)
         val hp = mc.thePlayer.health
-        if (hp <= 8f && now - lastEat > 6000 && combo == 0 && BwWorld.hold("appleGold")) {
-            lastEat = now
-            val t = RandomUtils.randomIntInRange(1750, 1950)
-            eatingUntil = now + t + 150
-            Mouse.stopLeftAC()
-            Movement.stopForward()
-            Mouse.rClick(t)
-            DebugLog.event("bedwars: eating a golden apple at ${"%.1f".format(hp)} hp")
+        if (hp <= eatAt() - 2f && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
+            !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.regeneration)) {
+            startEating("in the fight")
             return
         }
         if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
@@ -1125,8 +1251,29 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (!tapping) {
             if (dist > MeleeBrain.comboStopDist && safeAhead) Movement.startForward() else Movement.stopForward()
         }
-        // strafe like a player (committed, late reactions, the odd fake), only to a side that has ground
+        // the void is right behind them: get on the far side so our hits knock them into it
         val enemy = opponent()
+        val vd = if (enemy != null) voidBeside(enemy) else null
+        if (enemy != null && vd != null) {
+            val p = mc.thePlayer
+            val wantX = enemy.posX - vd.xCoord * 2.6 - p.posX
+            val wantZ = enemy.posZ - vd.zCoord * 2.6 - p.posZ
+            val yawR = Math.toRadians(p.rotationYaw.toDouble())
+            // sideways part of where we want to be (relative to facing them)
+            val side = wantX * Math.cos(yawR) + wantZ * Math.sin(yawR)
+            if (Math.abs(side) > 0.4) {
+                if (side > 0 && groundToward(-90f)) { Movement.stopRight(); Movement.startLeft() }
+                else if (side < 0 && groundToward(90f)) { Movement.stopLeft(); Movement.startRight() }
+                else Movement.clearLeftRight()
+            } else Movement.clearLeftRight()
+            if (!knockLogged) {
+                knockLogged = true
+                DebugLog.event("bedwars: ${enemy.name} has the void behind them, working round to knock them off")
+            }
+            return
+        }
+        knockLogged = false
+        // strafe like a player (committed, late reactions, the odd fake), only to a side that has ground
         if (enemy != null) {
             when (MeleeBrain.strafe(mc.thePlayer, MeleeBrain.awayFromTheirAim(mc.thePlayer, enemy), true)) {
                 -1 -> if (groundToward(-90f)) { Movement.stopRight(); Movement.startLeft() } else Movement.clearLeftRight()
