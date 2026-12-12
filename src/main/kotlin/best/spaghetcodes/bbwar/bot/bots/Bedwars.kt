@@ -1501,7 +1501,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (abs(e.posY - bed.y) > 8) continue
             // near it (24), or further out (32) while the defence is being broken or they're coming at it
             val coming = approachingBase(e, bed)
-            val limit = if (defenceBroken) 30.0 * 30.0 else if (coming) 26.0 * 26.0 else 20.0 * 20.0
+            // already defending: keep at it until they're clearly away (no "at risk / safe" flip-flop)
+            val limit = if (defenceBroken || defending) 30.0 * 30.0 else if (coming) 26.0 * 26.0 else 20.0 * 20.0
             if (d < limit && d < bestD) { bestD = d; best = e }
         }
         return best
@@ -1584,6 +1585,16 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val p = mc.thePlayer
         val now = System.currentTimeMillis()
         if (now < eatingUntil) {
+            // falling with nothing under us: stop eating, the clutch needs the hands
+            var below = false
+            for (k in 1..8) if (BwWorld.solid(BwWorld.feet().down(k))) { below = true; break }
+            if (!p.onGround && !below) {
+                eatingUntil = 0L
+                Mouse.rClickUp()
+                BwWorld.holdBlocks()
+                DebugLog.event("bedwars: falling, stopped eating to clutch")
+                return false
+            }
             // keep getting away while we eat (slower, but every block of distance helps)
             runFrom(opponent())
             return true
@@ -1594,8 +1605,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (retreating) {
             val e = opponent()
             val d = if (e != null) p.getDistanceToEntity(e) else 99f
-            // far enough: eat now (7.5 blocks, or 5 if they've stopped coming)
-            if (e == null || d >= 7.5f || (d >= 5f && !approaching(e))) {
+            // far enough: eat now (7.5 blocks, or 5 if they've stopped coming) - on the ground only (flying off a
+            // knockback isn't "got away")
+            if (p.onGround && (e == null || d >= 7.5f || (d >= 5f && !approaching(e)))) {
                 retreating = false
                 startEating("got away, enemy ${"%.1f".format(d)} blocks off")
                 return true
@@ -1617,6 +1629,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val d = p.getDistanceToEntity(e)
         if (d > 16f) return false // nobody near: no hurry
         if (d >= 7.5f) {
+            if (!p.onGround) return false
             startEating("an enemy ${"%.1f".format(d)} blocks away")
             return true
         }
@@ -1757,7 +1770,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val eatRoom = true // too close to eat: we run off first (preHeal)
         if (hp <= eatAt() - 2f && eatRoom && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
             !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.regeneration)) {
-            if (dist >= 7.5f) startEating("in the fight")
+            if (dist >= 7.5f && mc.thePlayer.onGround) startEating("in the fight")
             else {
                 retreating = true
                 retreatStart = now

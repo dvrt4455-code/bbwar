@@ -258,10 +258,19 @@ object Navigator {
 
         // ---- step up
         if (next.y > f.y) {
+            // a step up: face it squarely, walk (no sprint, no strafing - a missed step over the void is death),
+            // jump once lined up and right at it
             face(next, BwHuman.walkPitch() - 6f)
             Movement.stopSneaking()
-            Movement.startForward()
-            if (p.onGround) Movement.singleJump(RandomUtils.randomIntInRange(120, 180))
+            Movement.stopSprinting()
+            Movement.clearLeftRight()
+            val sx = next.x + 0.5 - p.posX
+            val sz = next.z + 0.5 - p.posZ
+            val sd = sqrt(sx * sx + sz * sz)
+            val want = Math.toDegrees(atan2(sz, sx)).toFloat() - 90f
+            val err = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(want - p.rotationYaw))
+            if (err < 30f) Movement.startForward() else Movement.stopForward()
+            if (p.onGround && err < 20f && sd < 1.4) Movement.singleJump(RandomUtils.randomIntInRange(120, 180))
             return Status.MOVING
         }
 
@@ -278,8 +287,19 @@ object Navigator {
                 Movement.stopForward()
                 Movement.stopSprinting()
             }
-            bridgeDir = dir
-            return speedBridge(dir)
+            // standing on a block boundary the "next step" can flip between two directions every moment: once
+            // bridging, don't swap to a direction that leads away from the target (keep the one we have)
+            var bd = dir
+            val old = bridgeDir
+            if (old != null && old != dir && bridging) {
+                val tx = t.x - f.x
+                val tz = t.z - f.z
+                val dotNew = dir.frontOffsetX * tx + dir.frontOffsetZ * tz
+                val dotOld = old.frontOffsetX * tx + old.frontOffsetZ * tz
+                if (dotNew < 0 && dotOld >= 0) bd = old
+            }
+            bridgeDir = bd
+            return speedBridge(bd)
         }
         if (bridging) {
             bridging = false
