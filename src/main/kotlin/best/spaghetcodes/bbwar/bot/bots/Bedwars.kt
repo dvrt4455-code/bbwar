@@ -865,6 +865,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             Movement.stopSneaking()
             Movement.startSprinting()
             Movement.startForward()
+            // sprint-jump to close a longer distance faster
+            if (p.onGround && p.getDistanceToEntity(enemy) > 7f) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
             return
         }
         Navigator.goTo(BlockPos(enemy.posX, enemy.posY, enemy.posZ), 2.5, true)

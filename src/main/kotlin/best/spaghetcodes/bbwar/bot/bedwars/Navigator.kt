@@ -148,6 +148,25 @@ object Navigator {
         val next = path[idx + 1]
         val dir = BwWorld.stepToward(f, next.x, next.z) ?: return Status.MOVING
 
+        // ---- a gap jump in the path: sprint at it and jump right at the edge
+        val cur0 = path[idx]
+        val gap = abs(next.x - cur0.x) + abs(next.z - cur0.z)
+        if (gap > 1) {
+            val yaw = Math.toDegrees(atan2(next.z + 0.5 - p.posZ, next.x + 0.5 - p.posX)).toFloat() - 90f
+            BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
+            Movement.stopSneaking()
+            Movement.startSprinting()
+            Movement.clearLeftRight()
+            Movement.startForward()
+            val along = p.posX * dir.frontOffsetX + p.posZ * dir.frontOffsetZ
+            val edge = (cur0.x + 0.5) * dir.frontOffsetX + (cur0.z + 0.5) * dir.frontOffsetZ + 0.5
+            if (p.onGround && along > edge - 0.3) {
+                Movement.singleJump(RandomUtils.randomIntInRange(90, 140))
+                DebugLog.event("bedwars nav: jumping a ${gap - 1}-block gap")
+            }
+            return Status.MOVING
+        }
+
         // ---- something in the way (changed since we planned)
         if (!passable(next) || !passable(next.up())) {
             val block = if (!passable(next.up())) next.up() else next
@@ -220,7 +239,8 @@ object Navigator {
             if (abs(side) > 0.18) strafeToward(if (dir.axis == EnumFacing.Axis.Z) -side else 0.0, if (dir.axis == EnumFacing.Axis.X) -side else 0.0)
             else Movement.clearLeftRight()
         } else Movement.clearLeftRight()
-        if (sprintJumping && !narrow && p.onGround && dist > 5 && straightAhead(4)) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
+        // sprint-jump clear straight stretches: faster, like players move
+        if (!narrow && p.onGround && dist > 4 && straightAhead(3) && RandomUtils.randomIntInRange(0, 99) < 85) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
         Movement.startForward()
         return Status.MOVING
     }
@@ -488,6 +508,20 @@ object Navigator {
                         val dn = n.down(k)
                         if (!passable(dn)) break
                         if (standable(dn)) { to = dn; cost = 1.0 + k * 0.6; break }
+                    }
+                    // a 1-2 block gap with ground after it: sprint-jump it (no blocks used)
+                    if (to == null && passable(cur.pos.up(2))) {
+                        for (g in 1..2) {
+                            var clear = true
+                            for (k in 1..g) {
+                                val m = cur.pos.offset(d, k)
+                                if (!passable(m) || !passable(m.up()) || !passable(m.up(2))) { clear = false; break }
+                            }
+                            if (!clear) break
+                            val land = cur.pos.offset(d, g + 1)
+                            if (standable(land) && passable(land.up(2))) { to = land; cost = 1.6 + g; break }
+                            if (standable(land.down()) && passable(land.up())) { to = land.down(); cost = 1.8 + g; break }
+                        }
                     }
                     // nothing below: bridge across at this level
                     if (to == null && bridge && cur.pos.y == start.y) {
