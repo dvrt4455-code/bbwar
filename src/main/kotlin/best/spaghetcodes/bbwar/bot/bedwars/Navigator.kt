@@ -225,6 +225,21 @@ object Navigator {
         val cur = path[idx]
         val prevDir = if (idx > 0) BwWorld.stepToward(path[idx - 1], cur.x, cur.z) else null
         val cornerDist = sqrt((cur.x + 0.5 - p.posX) * (cur.x + 0.5 - p.posX) + (cur.z + 0.5 - p.posZ) * (cur.z + 0.5 - p.posZ))
+        // open ground: head straight for the furthest route point we can walk to in a straight line (no
+        // block-by-block zig-zag along a staircase-shaped route)
+        if (!narrow) {
+            val far = furthestStraight(f)
+            if (far != null) {
+                val yaw = Math.toDegrees(atan2(far.z + 0.5 - p.posZ, far.x + 0.5 - p.posX)).toFloat() - 90f
+                BwAim.turnTo(yaw, BwHuman.walkPitch(), 20f)
+                Movement.startSprinting()
+                Movement.clearLeftRight()
+                Movement.startForward()
+                if (p.onGround && dist > 4 && sqrt((far.x + 0.5 - p.posX) * (far.x + 0.5 - p.posX) + (far.z + 0.5 - p.posZ) * (far.z + 0.5 - p.posZ)) > 3.5 &&
+                    RandomUtils.randomIntInRange(0, 99) < 85) Movement.singleJump(RandomUtils.randomIntInRange(60, 110))
+                return Status.MOVING
+            }
+        }
         if (prevDir != null && prevDir != dir && cornerDist > (if (narrow) 0.22 else 0.35)) {
             // a corner: get onto the middle of the corner block first, then turn (cutting it at a sprint is
             // how you clip the obstacle you're going around, or walk off the edge of a bridge)
@@ -333,11 +348,20 @@ object Navigator {
             lastPlaced = null
         } else if (lp != null && now - lastPlaceAt >= 1500) lastPlaced = null
 
-        // speed bridge: walk backwards UN-crouched, crouch only right at the edge, place, un-crouch, repeat
+        // still turning around to start the bridge: don't move yet (backing up / centring with the wrong facing
+        // walks us off the side)
+        if (yawErr > 25f) {
+            Movement.stopForward()
+            Movement.stopBackward()
+            Movement.clearLeftRight()
+            Movement.startSneaking()
+            return Status.MOVING
+        }
+        // speed bridge: walk backwards UN-crouched, crouch just before the edge, place, un-crouch, repeat
         Movement.stopForward()
         Movement.stopSprinting()
         Movement.startBackward()
-        if (!BwWorld.solid(t) && over > -0.03) {
+        if (!BwWorld.solid(t) && over > -0.18) {
             if (!Movement.sneaking()) crouchTicks = 0
             Movement.startSneaking()
             crouchTicks++
@@ -431,6 +455,42 @@ object Navigator {
     private fun noBlocks(): Status {
         Movement.stopForward()
         return Status.NO_BLOCKS
+    }
+
+    /**
+     * The furthest of the next few route points (same level, all on ground) we can walk to in a straight line:
+     * ground under every step of the line, nothing in the way at body height. Null if only the next one.
+     */
+    private fun furthestStraight(f: BlockPos): BlockPos? {
+        val p = mc.thePlayer
+        var best: BlockPos? = null
+        val last = minOf(idx + 7, path.size - 1)
+        for (k in idx + 1..last) {
+            val c = path[k]
+            if (c.y != f.y || !BwWorld.standOn(c.down())) break
+            if (k > 0 && abs(c.x - path[k - 1].x) + abs(c.z - path[k - 1].z) > 1) break // a gap jump: not here
+            if (k >= idx + 2 && lineClear(p.posX, p.posZ, c.x + 0.5, c.z + 0.5, f.y)) best = c
+        }
+        return best
+    }
+
+    /** Ground all along the line (with a little width for our body) and room to walk through. */
+    private fun lineClear(x0: Double, z0: Double, x1: Double, z1: Double, y: Int): Boolean {
+        val dx = x1 - x0
+        val dz = z1 - z0
+        val len = sqrt(dx * dx + dz * dz)
+        val n = (len / 0.3).toInt().coerceAtLeast(1)
+        val px = -dz / len * 0.3
+        val pz = dx / len * 0.3
+        for (i in 0..n) {
+            for (side in -1..1) {
+                val x = x0 + dx * i / n + px * side
+                val z = z0 + dz * i / n + pz * side
+                val b = BlockPos(x, y.toDouble(), z)
+                if (!BwWorld.standOn(b.down()) || !passable(b) || !passable(b.up())) return false
+            }
+        }
+        return true
     }
 
     /** The next few path steps go the same way on plain ground (safe to sprint-jump). */
