@@ -375,6 +375,13 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         if (!fighting && step != Step.SHOPPING && step != Step.SORT && lootShopping()) return
 
+        // at their bed: keep breaking it, or fight?
+        if (step == Step.BREAK_BED && opponent() != null && commitToBed()) {
+            if (fighting) stopFight()
+            breakBed()
+            return
+        }
+
         // fighting comes first when someone is close
         val enemy = opponent()
         val enemyDist = if (enemy != null) p.getDistanceToEntity(enemy) else 999f
@@ -1449,25 +1456,137 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * Hurt and an enemy is coming (but not hitting us yet): eat a golden apple now so the fight starts at
      * full health. Steps back from them while eating if there's ground behind.
      */
+    private var retreating = false
+    private var retreatStart = 0L
+
     private fun preHeal(): Boolean {
         val p = mc.thePlayer
         val now = System.currentTimeMillis()
         if (now < eatingUntil) {
-            Movement.stopForward()
-            Movement.stopSprinting()
-            if (groundToward(180f)) Movement.startBackward() else Movement.stopBackward()
+            // keep getting away while we eat (slower, but every block of distance helps)
+            runFrom(opponent())
             return true
         }
-        if (step == Step.SHOPPING || step == Step.SORT || step == Step.FIND_GEN || Navigator.isBridging()) return false
-        if (eatingUntil != 0L) { eatingUntil = 0L; Movement.stopBackward() }
+        if (eatingUntil != 0L) { eatingUntil = 0L; Movement.stopForward() }
+        if (step == Step.SHOPPING || step == Step.SORT || step == Step.FIND_GEN || Navigator.isBridging()) { retreating = false; return false }
+        if (step == Step.BREAK_BED && commitToBed()) { retreating = false; return false } // the bed comes first
+        if (retreating) {
+            val e = opponent()
+            val d = if (e != null) p.getDistanceToEntity(e) else 99f
+            // far enough: eat now (7.5 blocks, or 5 if they've stopped coming)
+            if (e == null || d >= 7.5f || (d >= 5f && !approaching(e))) {
+                retreating = false
+                startEating("got away, enemy ${"%.1f".format(d)} blocks off")
+                return true
+            }
+            if (now - retreatStart > 4000) {
+                // they keep up: eat anyway if it's that or die, otherwise fight on and try again shortly
+                retreating = false
+                if (p.health <= 6f) startEating("couldn't get away, ${"%.1f".format(d)} blocks")
+                else { lastEat = now - 3000; DebugLog.event("bedwars: couldn't get away to heal, fighting on") }
+                return p.health <= 6f
+            }
+            runFrom(e)
+            return true
+        }
         if (p.health > eatAt() || now - lastEat < 6000) return false
         if (p.isPotionActive(net.minecraft.potion.Potion.regeneration)) return false
         if (BwWorld.count("appleGold") == 0) return false
         val e = opponent() ?: return false
         val d = p.getDistanceToEntity(e)
-        if (d < 3.2f || d > 16f) return false // too close: no time, fight. Too far: no hurry
-        startEating("an enemy ${"%.1f".format(d)} blocks away")
+        if (d > 16f) return false // nobody near: no hurry
+        if (d >= 7.5f) {
+            startEating("an enemy ${"%.1f".format(d)} blocks away")
+            return true
+        }
+        // too close to eat: run off first, eat once there's room
+        retreating = true
+        retreatStart = now
+        if (fighting) stopFight()
+        Navigator.stop()
+        DebugLog.event("bedwars: ${"%.1f".format(p.health)} hp, running off from ${e.name} (${"%.1f".format(d)} blocks) to heal")
+        runFrom(e)
         return true
+    }
+
+    /**
+     * Run away from them: straight away if there's ground that way, else the nearest direction that has ground
+     * (never into the void). Sprint and jump when not eating.
+     */
+    private fun runFrom(e: EntityPlayer?) {
+        val p = mc.thePlayer
+        Mouse.stopLeftAC()
+        Movement.stopBackward()
+        Movement.clearLeftRight()
+        Movement.stopSneaking()
+        if (e == null) { Movement.stopForward(); return }
+        val away = Math.toDegrees(Math.atan2(p.posZ - e.posZ, p.posX - e.posX)).toFloat() - 90f
+        var yaw: Float? = null
+        for (off in listOf(0f, 30f, -30f, 60f, -60f, 90f, -90f)) {
+            if (groundAlong(away + off)) { yaw = away + off; break }
+        }
+        if (yaw == null) { Movement.stopForward(); Movement.stopSprinting(); return }
+        BwAim.turnTo(yaw, BwHuman.walkPitch(), 25f)
+        val err = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(yaw - p.rotationYaw))
+        if (err < 50f && groundToward(0f)) {
+            Movement.startForward()
+            if (System.currentTimeMillis() >= eatingUntil) {
+                Movement.startSprinting()
+                if (p.onGround && err < 20f && RandomUtils.randomIntInRange(0, 99) < 30) Movement.singleJump(RandomUtils.randomIntInRange(70, 110))
+            }
+        } else Movement.stopForward()
+    }
+
+    /** Ground (a drop of 2 at most) at 1, 2 and 3 blocks along this yaw: safe to run that way. */
+    private fun groundAlong(yawDeg: Float): Boolean {
+        val p = mc.thePlayer
+        val r = Math.toRadians(yawDeg.toDouble())
+        for (d in listOf(1.0, 2.0, 3.0)) {
+            val b = BlockPos(p.posX - Math.sin(r) * d, p.posY - 0.5, p.posZ + Math.cos(r) * d)
+            if (!BwWorld.solid(b) && !BwWorld.solid(b.down()) && !BwWorld.solid(b.down(2))) return false
+            if (BwWorld.solid(b.up()) && BwWorld.solid(b.up(2))) return false
+        }
+        return true
+    }
+
+    // ---------- bed or fight?
+    private var commitLogged = 0L
+
+    /**
+     * At their bed with an enemy close: keep breaking it, or turn and fight? Break when it's (nearly) open
+     * (little defence left between us and it) and we can take a few hits; fight when the defence is thick or
+     * we're about to die.
+     */
+    private fun commitToBed(): Boolean {
+        val bed = targetBed ?: return false
+        if (!BwWorld.isBed(bed)) return false
+        val p = mc.thePlayer
+        if (p.getDistanceSq(bed) > 5.0 * 5.0) return false
+        // how much is still in the way: the blocks on the line from our eyes to the bed, by hardness
+        val eyes = BwWorld.eyes()
+        val c = BwWorld.center(bed)
+        val seen = HashSet<BlockPos>()
+        var hard = 0.0
+        val n = 25
+        for (i in 1 until n) {
+            val b = BlockPos(eyes.xCoord + (c.xCoord - eyes.xCoord) * i / n, eyes.yCoord + (c.yCoord - eyes.yCoord) * i / n, eyes.zCoord + (c.zCoord - eyes.zCoord) * i / n)
+            if (BwWorld.isBed(b) || !BwWorld.solid(b) || !seen.add(b)) continue
+            hard += mc.theWorld.getBlockState(b).block.getBlockHardness(mc.theWorld, b).toDouble().coerceAtLeast(0.5)
+        }
+        val e = opponent()
+        val ed = if (e != null) p.getDistanceToEntity(e) else 99f
+        val hp = p.health
+        val commit = when {
+            hard == 0.0 -> !(ed < 2.5f && hp < 6f)           // it's open: one hit and it's gone
+            hard <= 3.5 -> ed > 3.0f && hp >= 8f              // a layer or so of wool / wood left
+            else -> ed > 8f                                   // thick defence: only with nobody close
+        }
+        val now = System.currentTimeMillis()
+        if (e != null && ed < 8f && now - commitLogged > 3000) {
+            commitLogged = now
+            DebugLog.event("bedwars: ${if (commit) "staying on the bed" else "turning to fight"} (defence ${"%.1f".format(hard)} hardness, ${e.name} ${"%.1f".format(ed)} away, ${"%.0f".format(hp)} hp)")
+        }
+        return commit
     }
 
     private fun startEating(why: String) {
@@ -1514,10 +1633,17 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // low: eat a golden apple (not in the middle of a combo, and not too often)
         val hp = mc.thePlayer.health
         // eat only with a little room (eating in their face just loses the trade), or when it's that or die
-        val eatRoom = dist > 3.3f || hp <= 5f
+        val eatRoom = true // too close to eat: we run off first (preHeal)
         if (hp <= eatAt() - 2f && eatRoom && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
             !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.regeneration)) {
-            startEating("in the fight")
+            if (dist >= 7.5f) startEating("in the fight")
+            else {
+                retreating = true
+                retreatStart = now
+                stopFight()
+                Navigator.stop()
+                DebugLog.event("bedwars: ${"%.1f".format(hp)} hp, running off to heal")
+            }
             return
         }
         if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
