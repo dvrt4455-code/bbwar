@@ -752,7 +752,7 @@ object Navigator {
         plannedAt = System.currentTimeMillis()
         idx = 0
         // greedy toward the target, but not so greedy it bridges past islands it could walk over
-        val w = if (bridge) 2.0 else 1.3
+        val w = if (bridge) 1.4 else 1.2 // less greedy: a walkable island off to the side (diamond gen) beats bridging straight
         // (plus a little of the straight-line distance: a diagonal trip becomes a diagonal staircase)
         fun h(p: BlockPos): Double = (abs(t.x - p.x) + abs(t.z - p.z)) * w + abs(t.y - p.y) * 1.5 +
             0.3 * sqrt(((t.x - p.x) * (t.x - p.x) + (t.z - p.z) * (t.z - p.z)).toDouble())
@@ -774,7 +774,7 @@ object Navigator {
 
         val nowMs = System.currentTimeMillis()
         avoid.entries.removeIf { it.value < nowMs }
-        while (open.isNotEmpty() && expanded < 30000) {
+        while (open.isNotEmpty() && expanded < 50000) {
             val cur = open.poll()
             if ((best[cur.pos.toLong()] ?: Double.MAX_VALUE) < cur.g) continue
             expanded++
