@@ -508,7 +508,7 @@ object Navigator {
         plannedAt = System.currentTimeMillis()
         idx = 0
         // greedy toward the target, but not so greedy it bridges past islands it could walk over
-        val w = if (bridge) 2.4 else 1.3
+        val w = if (bridge) 2.0 else 1.3
         // (plus a little of the straight-line distance: a diagonal trip becomes a diagonal staircase)
         fun h(p: BlockPos): Double = (abs(t.x - p.x) + abs(t.z - p.z)) * w + abs(t.y - p.y) * 0.5 +
             0.3 * sqrt(((t.x - p.x) * (t.x - p.x) + (t.z - p.z) * (t.z - p.z)).toDouble())
@@ -571,7 +571,7 @@ object Navigator {
                     }
                     // nothing below: bridge across at this level
                     if (to == null && bridge) {
-                        to = n; cost = 4.0; bridged = true
+                        to = n; cost = 5.0; bridged = true // placing costs a lot more than walking: reuse bridges
                     }
                 } else if (BwWorld.solid(n.down())) {
                     // blocked: only through blocks we're allowed to break (placed by players)
@@ -583,7 +583,7 @@ object Navigator {
                 }
                 if (to == null) continue
                 if (avoid.containsKey(to.toLong())) continue
-                val g = cur.g + cost + turn + (if (!bridged && cost < 4.0 && atEdge(to)) 0.8 else 0.0)
+                val g = cur.g + cost + turn + (if (!bridged && cost < 4.0 && atEdge(to)) 0.5 else 0.0)
                 val key = to.toLong()
                 if (g < (best[key] ?: Double.MAX_VALUE)) {
                     best[key] = g
