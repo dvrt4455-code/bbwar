@@ -99,7 +99,9 @@ object Navigator {
             lastProgressAt = now
         }
         if (now - lastProgressAt > 6000) {
-            DebugLog.event("bedwars nav: stuck ${"%.1f".format(dist)} blocks from $t, re-planning")
+            // remember where we got stuck so the next plan goes another way
+            for (k in idx + 1..minOf(idx + 2, path.size - 1)) avoid[path[k].toLong()] = now + 20000
+            DebugLog.event("bedwars nav: stuck ${"%.1f".format(dist)} blocks from $t, re-planning around it")
             lastProgressAt = now
             path = emptyList()
             Movement.clearAll()
@@ -114,7 +116,9 @@ object Navigator {
             if (d != null && BwWorld.solid(f.down().offset(d.opposite))) return speedBridge(d)
         }
 
-        if (path.isEmpty() || idx >= path.size - 1 || (now - plannedAt > 5000 && !bridging)) {
+        // commit to the route: only plan again when it's used up, or now and then (15 s) in case the world
+        // changed (new chunks loaded, someone broke our bridge). Re-planning all the time makes it waver.
+        if (path.isEmpty() || idx >= path.size - 1 || (now - plannedAt > 15000 && !bridging)) {
             plan(f, t)
             if (path.size < 2) {
                 Movement.stopForward()
@@ -495,6 +499,9 @@ object Navigator {
         return false
     }
 
+    /** Spots we got stuck at recently (planning avoids them for a while). */
+    private val avoid = HashMap<Long, Long>()
+
     private class Node(val pos: BlockPos, val g: Double, val f: Double, val parent: Node?, val dir: EnumFacing?, val bridged: Boolean)
 
     private fun plan(start: BlockPos, t: BlockPos) {
@@ -521,7 +528,9 @@ object Navigator {
         var expanded = 0
         var reached: Node? = null
 
-        while (open.isNotEmpty() && expanded < 12000) {
+        val nowMs = System.currentTimeMillis()
+        avoid.entries.removeIf { it.value < nowMs }
+        while (open.isNotEmpty() && expanded < 20000) {
             val cur = open.poll()
             if ((best[cur.pos.toLong()] ?: Double.MAX_VALUE) < cur.g) continue
             expanded++
@@ -573,6 +582,7 @@ object Navigator {
                     }
                 }
                 if (to == null) continue
+                if (avoid.containsKey(to.toLong())) continue
                 val g = cur.g + cost + turn + (if (!bridged && cost < 4.0 && atEdge(to)) 0.8 else 0.0)
                 val key = to.toLong()
                 if (g < (best[key] ?: Double.MAX_VALUE)) {
