@@ -154,8 +154,16 @@ object Navigator {
         }
         val next = path[idx + 1]
         // ---- build straight up (the route climbs here): stand in the middle, jump, place under our feet
-        if (next.x == f.x && next.z == f.z && next.y == f.y + 1 && (p.onGround || p.motionY > -0.1) &&
-            (BwWorld.solid(f.down()) || p.motionY > 0)) {
+        if (next.x == f.x && next.z == f.z && next.y == f.y + 1 && (p.onGround || p.motionY > -0.1)) {
+            // stuck building here (can't get a block down): plan another way round
+            if (pillarSpot != f.toLong()) { pillarSpot = f.toLong(); pillarSince = now }
+            else if (now - pillarSince > 3500) {
+                DebugLog.event("bedwars nav: can't build up at $f, finding another way")
+                pillarSpot = 0L
+                avoid[next.toLong()] = now + 20000
+                plan(f, t)
+                return Status.MOVING
+            }
             if (BwWorld.blockCount() == 0) return noBlocks()
             if (bridging) { bridging = false; bridgeDir = null; lastHeading = null }
             Movement.stopForward(); Movement.stopBackward(); Movement.stopSprinting(); Movement.stopSneaking()
@@ -174,7 +182,12 @@ object Navigator {
             lastProgressAt = now
             return Status.MOVING
         }
-        val dir = BwWorld.stepToward(f, next.x, next.z) ?: return Status.MOVING
+        val dir = BwWorld.stepToward(f, next.x, next.z)
+        if (dir == null) {
+            // the next spot is straight above or below us but we can't build/drop here: re-plan
+            if (now - lastProgressAt > 1500) { plan(f, t); lastProgressAt = now }
+            return Status.MOVING
+        }
 
         // ---- a gap jump in the path: sprint at it and jump right at the edge
         val cur0 = path[idx]
@@ -376,6 +389,8 @@ object Navigator {
     private var gapCommitted = false
 
     /** Until then, routes don't drop more than 2 blocks (we just built up on purpose: stay up there). */
+    private var pillarSpot = 0L
+    private var pillarSince = 0L
     var noBigDropsUntil = 0L
 
     /** The next path steps still need a bridge in this direction. */

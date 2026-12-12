@@ -301,6 +301,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 Shop.abort()
                 Movement.clearAll()
                 DebugLog.event("bedwars: died")
+                Shop.resetSkips() // tools dropped a tier
             } else if (System.currentTimeMillis() - deadSince > 15000) {
                 ChatUtils.info("Bed Wars: eliminated, queueing the next game")
                 inGame = false
@@ -773,6 +774,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * Plenty of iron / gold (a kill hands you theirs) and an item shop close by (any team's works): go spend
      * it, then carry on.
      */
+    private var lootCooldownUntil = 0L
     private fun lootShopping(): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastLootCheck < 2000) return false
@@ -785,7 +787,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val p = mc.thePlayer
         val keeper = BwWorld.itemShop(Vec3(p.posX, p.posY, p.posZ), 30.0) ?: return false
         // only if something on the list is actually affordable and still wanted
-        if (shoppingList().none { !it.enough() && iron >= it.iron && gold >= it.gold }) return false
+        if (now < lootCooldownUntil) return false
+        if (shoppingList().none { !it.enough() && !Shop.skipped(it.name) && iron >= it.iron && gold >= it.gold }) return false
+        lootCooldownUntil = now + 45000
         DebugLog.event("bedwars: $iron iron / $gold gold and a shop ${"%.0f".format(p.getDistanceToEntity(keeper))} blocks away, going to spend it")
         lootTrip = true
         Navigator.stop()
@@ -896,8 +900,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         Shop.Want("Iron Armor", "Armor", 0, 12) { wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Golden Apple", "Utility", 0, 3) { BwWorld.count("appleGold") >= 2 },
         // opens a bed's defence in one go
-        Shop.Want("TNT", "Utility", 0, 4) { BwWorld.count("tnt") >= 1 },
+        Shop.Want("TNT", "Utility", 0, 8) { BwWorld.count("tnt") >= 1 }, // 8 gold in 4v4v4v4
         Shop.Want("Iron Sword", "Melee", 0, 7) { BwWorld.has("swordIron") || BwWorld.has("swordDiamond") },
+        // tool tiers (wooden -> iron -> gold -> diamond; one tier is lost on death): the next tier costs
+        // 10 iron, then 3 gold, then 6 gold. The shop's own price text decides; maxed ones get skipped.
+        Shop.Want("Pickaxe", "Tools", 0, 3) { BwWorld.has("pickaxeDiamond") },
         // later, with iron to spare: chainmail, more blocks
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= maxOf(128, wantBlocks) },
         // emeralds (from kills / the middle): diamond armour
@@ -1282,6 +1289,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var towering = false
     private var lastTowerAt = 0L
     private var towerTo = 0
+    private var towerStartY = 0.0
 
     /**
      * Bridging toward someone who's standing at the end waiting to hit us off: build straight up a few blocks
@@ -1291,7 +1299,14 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val p = mc.thePlayer
         val e = opponent()
         if (towering) {
-            if (e == null || BwWorld.feet().y >= towerTo || BwWorld.blockCount() < 8) {
+            // knocked off / fell while building: stop (towering in mid-air is how it died last time)
+            if (!p.onGround && p.posY < towerStartY - 1.5) {
+                towering = false
+                Movement.clearAll()
+                DebugLog.event("bedwars: fell while building up, stopped")
+                return false
+            }
+            if (e == null || BwWorld.feet().y >= towerTo || BwWorld.blockCount() < 8 || System.currentTimeMillis() - lastTowerAt > 8000) {
                 towering = false
                 Movement.clearAll()
                 Navigator.replan()
@@ -1302,7 +1317,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             BwActions.pillarUp()
             return true
         }
-        if (e == null || !Navigator.isBridging() || !e.onGround || BwWorld.blockCount() < 24) return false
+        if (e == null || !Navigator.isBridging() || !e.onGround || !p.onGround || clutching || BwWorld.blockCount() < 24) return false
+        if (!BwWorld.solid(BwWorld.feet().down())) return false
         val dx = e.posX - p.posX
         val dz = e.posZ - p.posZ
         val flat = Math.sqrt(dx * dx + dz * dz)
@@ -1317,6 +1333,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (System.currentTimeMillis() - lastTowerAt < 25000) return false
         lastTowerAt = System.currentTimeMillis()
         towering = true
+        towerStartY = p.posY
         towerTo = (e.posY + 3).toInt().coerceAtMost(BwWorld.feet().y + 5)
         Navigator.stop()
         DebugLog.event("bedwars: ${e.name} is waiting ahead, building up to y=$towerTo")
@@ -1460,6 +1477,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         return Vec3(bx / len, 0.0, bz / len)
     }
 
+    private var climbLogged = false
     private fun fight(dist: Float) {
         val now = System.currentTimeMillis()
         if (now < eatingUntil) return // eating: hold still-ish, don't swap items
@@ -1477,6 +1495,20 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // click only when they're about in reach (swinging at someone 5 blocks away just looks silly)
         if (dist <= 3.6f) Mouse.startLeftAC() else Mouse.stopLeftAC()
         val enemy0 = opponent()
+        // they're up on a pillar / ledge right above us: can't hit them from down here, build up to them
+        if (enemy0 != null) {
+            val me = mc.thePlayer
+            val up = enemy0.posY - me.posY
+            val hx = enemy0.posX - me.posX
+            val hz = enemy0.posZ - me.posZ
+            if (up >= 1.8 && hx * hx + hz * hz <= 9.0 && BwWorld.blockCount() > 4 && (me.onGround || me.motionY > 0)) {
+                Mouse.stopLeftAC()
+                if (!climbLogged) { climbLogged = true; DebugLog.event("bedwars: ${enemy0.name} is ${"%.1f".format(up)} above us, building up to them") }
+                BwActions.pillarUp()
+                return
+            }
+        }
+        climbLogged = false
         if (enemy0 != null && onBridge(enemy0)) {
             bridgeFight(enemy0, dist)
             return
@@ -1499,7 +1531,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         // the void is right behind them: get on the far side so our hits knock them into it
         val enemy = opponent()
-        val vd = if (enemy != null) voidBeside(enemy) else null
+        // only once they're in reach: working round from further away just stops us closing in
+        val vd = if (enemy != null && dist <= 3.4f) voidBeside(enemy) else null
         if (enemy != null && vd != null) {
             val p = mc.thePlayer
             val wantX = enemy.posX - vd.xCoord * 2.6 - p.posX

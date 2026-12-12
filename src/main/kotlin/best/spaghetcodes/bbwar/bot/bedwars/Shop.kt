@@ -59,11 +59,43 @@ object Shop {
         private set
 
     private var keeper: Entity? = null
+
+    // the buy we clicked last, and our resources before it (to see if it went through)
+    private var pending: Want? = null
+    private var pendingRes = intArrayOf(0, 0, 0)
+    private val fails = HashMap<String, Int>()
+    /** Items we stopped trying to buy (maxed out / too expensive), until when. */
+    private val skipUntil = HashMap<String, Long>()
+    private val COST = Regex("Cost: (\\d+) (Iron|Gold|Emeralds?)", RegexOption.IGNORE_CASE)
+
+    fun skipped(name: String) = (skipUntil[name] ?: 0L) > System.currentTimeMillis()
+
+    private fun skip(name: String, why: String, ms: Long = 10 * 60 * 1000L) {
+        skipUntil[name] = System.currentTimeMillis() + ms
+        fails.remove(name)
+        DebugLog.event("bedwars shop: not buying $name ($why)")
+    }
+
+    /** After dying tools drop a tier: they can be bought again. */
+    fun resetSkips() { skipUntil.clear(); fails.clear() }
+
+    /** "Axe" must not match "Pickaxe": whole words only. */
+    fun nameMatches(display: String, want: String): Boolean =
+        Regex("\\b" + Regex.escape(want) + "\\b", RegexOption.IGNORE_CASE).containsMatchIn(ChatUtils.removeFormatting(display))
+
+    private fun lore(st: net.minecraft.item.ItemStack?): String {
+        val tag = st?.tagCompound?.getCompoundTag("display") ?: return ""
+        val list = tag.getTagList("Lore", 8)
+        val sb = StringBuilder()
+        for (i in 0 until list.tagCount()) sb.append(ChatUtils.removeFormatting(list.getStringTagAt(i))).append('\n')
+        return sb.toString()
+    }
     private var nextOpenTry = 0L
 
     /** Start a shopping trip (the shopkeeper must be in reach): right-click it until the shop opens. */
     fun start(list: List<Want>, shopkeeper: Entity) {
         wants = list
+        pending = null
         busy = true
         tries = 0
         lastCategory = null
@@ -196,14 +228,28 @@ object Shop {
             return false
         }
         if (now < nextClickAt) return false
-        nextClickAt = now + RandomUtils.randomIntInRange(180, 320)
-
+        nextClickAt = now + RandomUtils.randomIntInRange(260, 380)
         val iron = BwWorld.count("ingotIron")
         val gold = BwWorld.count("ingotGold")
         val emerald = BwWorld.count("emerald")
+        // did the last click buy anything? (the shop takes the resources if it did)
+        val pw = pending
+        if (pw != null) {
+            pending = null
+            if (iron < pendingRes[0] || gold < pendingRes[1] || emerald < pendingRes[2]) {
+                DebugLog.event("bedwars shop: bought ${pw.name}")
+                fails.remove(pw.name)
+            } else {
+                val n = (fails[pw.name] ?: 0) + 1
+                fails[pw.name] = n
+                if (n >= 2) {
+                    skip(pw.name, "the click didn't buy anything (maxed, or not enough)")
+                }
+            }
+        }
         val container = mc.thePlayer.openContainer
         val shopSlots = container.inventorySlots.size - 36 // the rest is our own inventory
-        val want = wants.firstOrNull { !it.enough() && iron >= it.iron && gold >= it.gold && emerald >= it.emerald }
+        val want = wants.firstOrNull { !it.enough() && !skipped(it.name) && iron >= it.iron && gold >= it.gold && emerald >= it.emerald }
         if (want == null || ++tries > 40) {
             mc.thePlayer.closeScreen()
             busy = false
@@ -212,18 +258,17 @@ object Shop {
         var itemSlot = -1
         var categorySlot = -1
         if (lastCategory == null) {
-            val entry = QUICK_BUY.entries.firstOrNull { want.name.contains(it.key, ignoreCase = true) || it.key.contains(want.name, ignoreCase = true) }
-            val known = entry?.value
+            val known = QUICK_BUY[want.name]
             if (known != null && known < shopSlots) {
                 val st = container.inventorySlots[known].stack
                 // the layout can be changed in-game: check the slot still holds that item
-                if (st != null && ChatUtils.removeFormatting(st.displayName).contains(entry.key.split(" ").last(), ignoreCase = true)) itemSlot = known
+                if (st != null && nameMatches(st.displayName, want.name)) itemSlot = known
             }
         }
         if (itemSlot < 0) for (i in 0 until shopSlots) {
             val stack = container.inventorySlots[i].stack ?: continue
             val name = ChatUtils.removeFormatting(stack.displayName)
-            if (i >= 18 && itemSlot < 0 && name.contains(want.name, ignoreCase = true)) itemSlot = i
+            if (i >= 18 && itemSlot < 0 && nameMatches(name, want.name)) itemSlot = i
             if (i < 9 && name.contains(want.category, ignoreCase = true)) categorySlot = i
         }
         if (categorySlot < 0) {
@@ -232,8 +277,27 @@ object Shop {
         }
         when {
             itemSlot >= 0 -> {
+                // read the item's own text: its real price, "not enough", or maxed out
+                val lore = lore(container.inventorySlots[itemSlot].stack)
+                val cost = COST.find(lore)
+                val maxed = lore.contains("maxed", ignoreCase = true) || lore.contains("max tier", ignoreCase = true) ||
+                    lore.contains("highest tier", ignoreCase = true)
+                val short = lore.contains("don't have enough", ignoreCase = true) || (cost != null && run {
+                    val n = cost.groupValues[1].toInt()
+                    when (cost.groupValues[2].lowercase()) {
+                        "iron" -> iron < n
+                        "gold" -> gold < n
+                        else -> emerald < n
+                    }
+                })
+                if (maxed) { skip(want.name, "already the top tier"); return false }
+                if (short) {
+                    skip(want.name, "costs ${cost?.value ?: "more than we have"}", 60000L)
+                    return false
+                }
+                pending = want
+                pendingRes = intArrayOf(iron, gold, emerald)
                 mc.playerController.windowClick(container.windowId, itemSlot, 0, 0, mc.thePlayer)
-                DebugLog.event("bedwars shop: bought ${want.name}")
             }
             categorySlot >= 0 && lastCategory != want.category -> {
                 lastCategory = want.category

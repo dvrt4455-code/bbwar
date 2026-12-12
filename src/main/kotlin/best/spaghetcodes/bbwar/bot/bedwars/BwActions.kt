@@ -53,8 +53,9 @@ object BwActions {
             val f = BwWorld.feet()
             var stand = f.down()
             if (!BwWorld.solid(stand)) {
-                stand = listOf(EnumFacing.NORTH, EnumFacing.SOUTH, EnumFacing.EAST, EnumFacing.WEST)
-                    .map { f.down().offset(it) }.filter { BwWorld.solid(it) }
+                val around = ArrayList<BlockPos>()
+                for (dx in -1..1) for (dz in -1..1) if (dx != 0 || dz != 0) around.add(f.down().add(dx, 0, dz))
+                stand = around.filter { BwWorld.solid(it) }
                     .minByOrNull { (it.x + 0.5 - p.posX) * (it.x + 0.5 - p.posX) + (it.z + 0.5 - p.posZ) * (it.z + 0.5 - p.posZ) } ?: return
             }
             val dx = stand.x + 0.5 - p.posX
@@ -69,14 +70,26 @@ object BwActions {
                 return
             }
             M.stopForward(); M.stopBackward(); M.clearLeftRight(); M.stopSneaking()
-            pillarBase = BwWorld.feet()
+            // look straight down BEFORE jumping: the camera only turns so fast, and the block has to go in at
+            // the top of the jump (last time it jumped while still turning and missed the place)
             BwAim.turnTo(p.rotationYaw, 88f, 40f)
-            best.spaghetcodes.bbwar.bot.player.Movement.singleJump(RandomUtils.randomIntInRange(90, 140))
+            if (p.rotationPitch < 80f) return
+            pillarBase = BwWorld.feet()
+            M.singleJump(RandomUtils.randomIntInRange(90, 140))
             return
         }
         val base = pillarBase ?: return
         BwAim.turnTo(p.rotationYaw, 88f, 40f)
-        if (p.posY >= base.y + 1.05 && !BwWorld.solid(base)) placeAt(base)
+        if (p.posY >= base.y + 1.0 && !BwWorld.solid(base)) {
+            if (!placeAt(base)) {
+                // the crosshair isn't on the block below yet: place against it directly (same as a click there)
+                val below = base.down()
+                if (BwWorld.solid(below) && p.rotationPitch > 70f) {
+                    val hit = Vec3(below.x + 0.5, below.y + 1.0, below.z + 0.5)
+                    if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, below, EnumFacing.UP, hit)) p.swingItem()
+                }
+            }
+        }
     }
 
     /**
