@@ -304,10 +304,16 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // ground we can just run at: go fight them instead of letting them walk up to us
         if (DuckDueller.config?.bedwarsFight != false && enemy != null && step != Step.SHOPPING && step != Step.FIND_GEN) {
             val home = ownBed ?: generator
-            val atOurBase = home != null && !ownBedGone && enemy.getDistanceSq(home) < 20.0 * 20.0 && p.getDistanceSq(home) < 50.0 * 50.0
+            // at our bed (close to it, on about its level: someone going for it), not just "somewhere near"
+            val atOurBed = home != null && !ownBedGone && enemy.getDistanceSq(home) < 10.0 * 10.0 &&
+                abs(enemy.posY - home.y) < 4 && p.getDistanceSq(home) < 40.0 * 40.0
             val runnable = enemyDist < 16f && abs(enemy.posY - p.posY) < 2.5 && groundBetween(enemy)
-            if (atOurBase || runnable) {
-                if (!chasing) DebugLog.event("bedwars: going for ${enemy.name} (${if (atOurBase) "at our base" else "close by"}, ${"%.1f".format(enemyDist)} blocks)")
+            val now2 = System.currentTimeMillis()
+            if (!chasing) chaseStart = now2
+            // a chase that isn't closing in for 10 s: let it go and get back to what we were doing
+            val chaseOk = now2 - chaseStart < 10000 || enemyDist < 8f
+            if ((atOurBed || runnable) && chaseOk) {
+                if (!chasing) DebugLog.event("bedwars: going for ${enemy.name} (${if (atOurBed) "at our bed" else "close by"}, ${"%.1f".format(enemyDist)} blocks)")
                 chasing = true
                 chase(enemy)
                 return
@@ -390,16 +396,40 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         return best
     }
 
+    private var lastIronSeen = 0
+    private var lastIronGainAt = 0L
+
     private fun collect() {
         val s = spawn ?: return
-        if (collectStartedAt == 0L) collectStartedAt = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        if (collectStartedAt == 0L) {
+            collectStartedAt = now
+            lastIronGainAt = now
+            lastIronSeen = BwWorld.count("ingotIron")
+        }
         val iron = BwWorld.count("ingotIron")
-        val waited = System.currentTimeMillis() - collectStartedAt
-        if (iron >= collectUntilIron || waited > 40000) {
+        if (iron > lastIronSeen) lastIronGainAt = now
+        lastIronSeen = iron
+        val waited = now - collectStartedAt
+        if (iron >= collectUntilIron || waited > 45000) {
             collectStartedAt = 0L
             Navigator.stop()
             go(Step.TO_SHOP)
             return
+        }
+        // the generator is where its iron lands: if none has come in for a while, look again where it's lying
+        if (now - lastIronGainAt > 8000) {
+            val g0 = generator ?: s
+            val item = BwWorld.nearestItem("ingotIron", Vec3(g0.x + 0.5, g0.y.toDouble(), g0.z + 0.5), 12.0)
+                ?: BwWorld.nearestItem("ingotGold", Vec3(g0.x + 0.5, g0.y.toDouble(), g0.z + 0.5), 12.0)
+            if (item != null) {
+                val ng = BlockPos(item.posX, item.posY, item.posZ)
+                if (ng != generator) {
+                    DebugLog.event("bedwars: no iron for a while, the generator's drops are at $ng (was $generator)")
+                    generator = ng
+                }
+            }
+            lastIronGainAt = now
         }
         // stand on the generator (saved at the start of the game)
         val g = generator ?: generatorFromItems(s)
@@ -407,10 +437,10 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             BwHuman.idle(safeAround())
             return
         }
-        Navigator.goTo(g, 0.6, false)
+        Navigator.goTo(g, 0.9, false)
         if (Navigator.tick() == Navigator.Status.ARRIVED) {
-            // mostly face the middle (where enemies come from), with the odd look around
-            if (RandomUtils.randomIntInRange(0, 99) < 3) BwHuman.idle(safeAround()) else lookAtMid(2f)
+            // stay ON it (no wandering off): face the middle, where enemies come from
+            lookAtMid(2f)
         }
     }
 
@@ -884,6 +914,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     private var chasing = false
+    private var chaseStart = 0L
 
     /** Run at them on open ground, or path (bridging if needed) to them. The fight takes over at ~6 blocks. */
     private fun chase(enemy: EntityPlayer) {
