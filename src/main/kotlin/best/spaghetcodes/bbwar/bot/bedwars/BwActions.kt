@@ -31,16 +31,53 @@ object BwActions {
                 against.z + 0.5 + side.frontOffsetZ * 0.5
             )
             if (BwWorld.eyes().distanceTo(hit) > 4.4) continue
-            // somewhere on that face, not its exact centre
-            BwAim.lookAt(BwHuman.sloppy(hit, spot, 1.6), 40f)
-            // place only when the crosshair is ON that face already: the server checks the aim it was sent,
-            // and a block placed while still turning gets removed again (a ghost block)
-            return clickFace(against, side)
+            // somewhere on that face, not its exact centre - but always ON the face (an aim point past its edge
+            // means the crosshair never lands on it and nothing ever gets placed)
+            val aim = onFace(BwHuman.sloppy(hit, spot, 1.6), against, side)
+            BwAim.lookAt(aim, 40f)
+            // place when the crosshair is on that face (what the server saw)
+            if (clickFace(against, side)) { placeWaitSpot = null; return true }
+            // still not on it after a moment, though we're looking about right: place anyway (it was turning
+            // and stalling here forever before)
+            val now = System.currentTimeMillis()
+            if (placeWaitSpot != spot) { placeWaitSpot = spot; placeWaitSince = now }
+            if (now - placeWaitSince > 300 && lookingAt(aim, 12.0)) {
+                if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, aim)) {
+                    p.swingItem()
+                    placeWaitSpot = null
+                    return true
+                }
+            }
+            return false
         }
         return false
     }
 
     private var pillarBase: BlockPos? = null
+    private var placeWaitSpot: BlockPos? = null
+    private var placeWaitSince = 0L
+
+    /** Clamp a point onto a block face (inside its edges, on its plane). */
+    fun onFace(v: Vec3, b: BlockPos, side: EnumFacing): Vec3 {
+        fun c(x: Double, lo: Int) = x.coerceIn(lo + 0.15, lo + 0.85)
+        var x = c(v.xCoord, b.x); var y = c(v.yCoord, b.y); var z = c(v.zCoord, b.z)
+        when (side.axis) {
+            EnumFacing.Axis.X -> x = b.x + 0.5 + side.frontOffsetX * 0.5
+            EnumFacing.Axis.Y -> y = b.y + 0.5 + side.frontOffsetY * 0.5
+            EnumFacing.Axis.Z -> z = b.z + 0.5 + side.frontOffsetZ * 0.5
+        }
+        return Vec3(x, y, z)
+    }
+
+    /** Is the camera pointing within this many degrees of that point? */
+    fun lookingAt(v: Vec3, deg: Double): Boolean {
+        val p = mc.thePlayer ?: return false
+        val e = BwWorld.eyes()
+        val d = e.distanceTo(v).coerceAtLeast(0.01)
+        val l = p.getLook(1f)
+        val dot = (l.xCoord * (v.xCoord - e.xCoord) + l.yCoord * (v.yCoord - e.yCoord) + l.zCoord * (v.zCoord - e.zCoord)) / d
+        return dot >= Math.cos(Math.toRadians(deg))
+    }
 
     /**
      * Emergency place (clutching while falling): put a block at this spot against any solid neighbour, as long
@@ -153,7 +190,7 @@ object BwActions {
             pos.y + midY + (if (face == EnumFacing.UP) (if (bed) 0.28 else 0.45) else face.frontOffsetY * 0.45),
             pos.z + 0.5 + face.frontOffsetZ * 0.45
         )
-        BwAim.lookAt(if (bed) hit else BwHuman.sloppy(hit, pos, 1.6), 40f)
+        BwAim.lookAt(if (bed) hit else onFace(BwHuman.sloppy(hit, pos, 1.6), pos, face), 40f)
         // hit it where the crosshair is (what the server saw), not where we're still turning to. Either half
         // of a bed will do (breaking one breaks the whole bed)
         val mo = mc.objectMouseOver
