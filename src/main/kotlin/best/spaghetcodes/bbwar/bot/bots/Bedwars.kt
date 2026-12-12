@@ -343,6 +343,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 Movement.clearAll()
                 DebugLog.event("bedwars: died")
                 Shop.resetSkips() // tools dropped a tier
+            } else if ((0..8).any { p.inventory.getStackInSlot(it)?.item == net.minecraft.init.Items.paper }) {
+                // the spectator hotbar after a FINAL death has "Play Again" paper (a normal respawn wait doesn't)
+                eliminated("Play Again paper in the hotbar")
             } else {
                 // died with no bed (we know from chat / the bed check / the scoreboard): that's it, queue now
                 val us = BwScoreboard.teams.values.firstOrNull { it.us }
