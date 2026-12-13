@@ -35,9 +35,9 @@ object BwActions {
             // somewhere on that face, not its exact centre - but always ON the face (an aim point past its edge
             // means the crosshair never lands on it and nothing ever gets placed)
             val aim = onFace(BwHuman.sloppy(hit, spot, 1.6), against, side)
-            BwAim.lookAt(aim, 40f)
-            // place when the crosshair is on that face (what the server saw)
+            // place when the crosshair is on that face with last tick's aim (click first, turn after)
             if (clickFace(against, side)) { placeWaitSpot = null; return true }
+            BwAim.lookAt(aim, 40f)
             // still not on it after a moment, though we're looking about right: place anyway (it was turning
             // and stalling here forever before)
             val now = System.currentTimeMillis()
@@ -46,7 +46,7 @@ object BwActions {
             // block we aren't looking at gets thrown back by the server - the vanishing blocks)
             val mo = mc.objectMouseOver
             val onBlock = mo != null && mo.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK && mo.blockPos == against
-            if (now - placeWaitSince > 450 && onBlock && lookingAt(aim, 6.0) && aimSteady() && placeReady()) {
+            if (now - placeWaitSince > 450 && onBlock && lookingAt(aim, 6.0) && aimUnchangedThisTick() && aimSteady() && placeReady()) {
                 if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, aim)) {
                     p.swingItem()
                     lastPlaceAt = now
@@ -84,6 +84,16 @@ object BwActions {
      * The aim hasn't moved much since last tick. The server checks a click against the rotation we sent LAST
      * tick: placing in the same tick as a big turn = a click at where we were looking before = taken back.
      */
+    private var tickYaw = 0f
+    private var tickPitch = 0f
+    /** Call at the start of every tick, before anything turns the camera. */
+    fun markTick() { mc.thePlayer?.let { tickYaw = it.rotationYaw; tickPitch = it.rotationPitch } }
+    /** The camera hasn't moved yet this tick: what we're aiming at is what the server has from last tick. */
+    fun aimUnchangedThisTick(): Boolean {
+        val p = mc.thePlayer ?: return false
+        return abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(p.rotationYaw - tickYaw)) < 0.3f && abs(p.rotationPitch - tickPitch) < 0.3f
+    }
+
     fun aimSteady(maxDeg: Float = 6f): Boolean {
         val p = mc.thePlayer ?: return false
         val dy = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(p.rotationYaw - p.prevRotationYaw))
@@ -146,11 +156,10 @@ object BwActions {
         val hit = bestHit!!
         val against = spot.offset(f)
         val side = f.opposite
-        BwAim.lookAt(hit, 45f)
-        // the normal way first: crosshair on the face
+        // the normal way first: crosshair on the face (with last tick's aim)
         if (clickFace(against, side)) return true
-        // else only with the aim settled on it (last tick too) - otherwise the server takes it back
-        if (bestDot >= Math.cos(Math.toRadians(10.0)) && aimSteady() && placeReady()) {
+        // else only with the aim settled on it and not turned this tick - otherwise the server takes it back
+        if (bestDot >= Math.cos(Math.toRadians(10.0)) && aimUnchangedThisTick() && aimSteady() && placeReady()) {
             if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, hit)) {
                 p.swingItem()
                 lastPlaceAt = System.currentTimeMillis()
@@ -158,6 +167,7 @@ object BwActions {
                 return true
             }
         }
+        BwAim.lookAt(hit, 45f)
         return false
     }
 
@@ -201,13 +211,12 @@ object BwActions {
             return
         }
         val base = pillarBase ?: return
-        BwAim.turnTo(p.rotationYaw, 88f, 40f)
         if (p.posY >= base.y + 1.0 && !BwWorld.solid(base)) {
             if (!placeAt(base)) {
                 // the crosshair isn't on the block below yet: place against it directly (same as a click there)
                 val below = base.down()
                 val mo = mc.objectMouseOver
-                if (BwWorld.solid(below) && p.rotationPitch > 82f && aimSteady() && placeReady() && mo != null && mo.blockPos == below) {
+                if (BwWorld.solid(below) && p.rotationPitch > 82f && aimUnchangedThisTick() && aimSteady() && placeReady() && mo != null && mo.blockPos == below) {
                     val hit = Vec3(below.x + 0.5, below.y + 1.0, below.z + 0.5)
                     if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, below, EnumFacing.UP, hit)) {
                         p.swingItem(); lastPlaceAt = System.currentTimeMillis(); notePlaced(base, "build up")
@@ -215,6 +224,7 @@ object BwActions {
                 }
             }
         }
+        BwAim.turnTo(p.rotationYaw, 88f, 40f)
     }
 
     /**
@@ -226,7 +236,8 @@ object BwActions {
         val mo = mc.objectMouseOver ?: return false
         if (mo.typeOfHit != net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK) return false
         if (mo.blockPos != against || mo.sideHit != side) return false
-        if (!aimSteady(12f)) return false // still turning: next tick
+        // click only with the aim the server already has (nothing turned yet this tick) and not mid-swing
+        if (!aimUnchangedThisTick() || !aimSteady(12f)) return false
         if (!BwWorld.holdBlocks()) return false
         val placed = mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, mo.hitVec)
         if (placed) { lastPlaceAt = System.currentTimeMillis(); notePlaced(against.offset(side), "click") }

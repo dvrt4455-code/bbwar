@@ -172,7 +172,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 DebugLog.event("bedwars: FINAL KILL ($t)")
             }
             t.contains("BED DESTRUCTION") && t.contains("Your Bed") -> {
-                ownBedGone = true
+                ownBedGone = true; if (ownBedGoneAt == 0L) ownBedGoneAt = System.currentTimeMillis(); if (ownBedGoneAt == 0L) ownBedGoneAt = System.currentTimeMillis()
                 DebugLog.event("bedwars: our bed was destroyed")
             }
             // we broke one (the bed block may never have been visible to us)
@@ -215,6 +215,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         goneBeds.clear()
         BwScoreboard.reset()
         resultCounted = false
+        ownBedGoneAt = 0L
         trail.clear()
         huntBase = 0
         repositionTo = null
@@ -319,6 +320,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     // ------------------------------------------------------------------ every tick
 
     override fun onTick() {
+        BwActions.markTick()
         val p = mc.thePlayer ?: return
         if (!inGame || mc.theWorld == null) return
         if (p.ticksExisted == lastTick) return // runs twice per tick otherwise
@@ -362,10 +364,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 }
             } else {
                 // died with no bed (we know from chat / the bed check / the scoreboard): that's it, queue now
-                val us = BwScoreboard.teams.values.firstOrNull { it.us }
-                val noBed = ownBedGone || (us != null && us.state != BwScoreboard.State.BED)
+                // (only if the bed was gone BEFORE we died: broken while we wait to respawn, we still respawn)
+                val noBedBefore = ownBedGone && ownBedGoneAt in 1 until deadSince
                 val waited = System.currentTimeMillis() - deadSince
-                if ((noBed && waited > 1200) || waited > 15000) eliminated(if (noBed) "died with no bed" else "no respawn after 15 s")
+                // a normal respawn takes 5 s: give it 8, then a bit more before calling it
+                if ((noBedBefore && waited > 2500) || waited > 15000) eliminated(if (noBedBefore) "died with no bed" else "no respawn after 15 s")
             }
             return
         }
@@ -1033,6 +1036,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var moreBlocksTrips = 0
     private var tntWait = 0
     private var lastPaperQueue = 0L
+    private var ownBedGoneAt = 0L
 
     // ------------------------------------------------------------------ diamonds & emeralds
     /** Diamond / emerald generators, found by their floating "Diamond" / "Emerald" name tags. */
@@ -1715,7 +1719,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (ownBedGone || now - lastBedCheck < 1000) return
         lastBedCheck = now
         if (mc.theWorld.isBlockLoaded(bed) && !BwWorld.isBed(bed)) {
-            ownBedGone = true
+            ownBedGone = true; if (ownBedGoneAt == 0L) ownBedGoneAt = System.currentTimeMillis()
             DebugLog.event("bedwars: our bed is gone (no bed at $bed): playing safe from now on")
             ChatUtils.info("Bed Wars: our bed is gone - no respawns, playing safe")
         }
@@ -2265,13 +2269,15 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (BwWorld.solid(spot)) return false
         BwWorld.holdBlocks()
         val hit = net.minecraft.util.Vec3(g.x + 0.5 + face.frontOffsetX * 0.5, g.y + 0.5, g.z + 0.5 + face.frontOffsetZ * 0.5)
+        // click first (with last tick's aim), then turn
+        if (BwActions.clickFace(g, face)) return true
         val off = BwAim.lookAt(hit, 45f)
         // no running further out while turning back; once facing the block, drift back toward it
         Movement.stopSprinting()
         Movement.stopBackward()
         Movement.clearLeftRight()
         if (off < 50f) Movement.startForward() else Movement.stopForward()
-        BwActions.clickFace(g, face) // (one aim target only: two fighting each other whipped the camera about)
+        // (one aim target only: two fighting each other whipped the camera about)
         return true
     }
 

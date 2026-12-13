@@ -545,6 +545,17 @@ object Navigator {
         val wantYaw = travelYaw + 180f + bridgeYawOff
         val yawErr = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(wantYaw - p.rotationYaw))
         val facePoint = net.minecraft.util.Vec3(s.x + 0.5 + d.frontOffsetX * 0.5, s.y + 0.5, s.z + 0.5 + d.frontOffsetZ * 0.5)
+        // place once clearly past the edge and crouched (the server has us there), crosshair on the face
+        if (!BwWorld.solid(t) && placeCooldown == 0 && over >= 0.13 && crouchTicks >= 1 && Movement.sneaking()) {
+            if (BwActions.clickFace(s, d)) {
+                placeCooldown = 1
+                lastProgressAt = now
+                lastPlaceAt = now
+                lastPlaced = t
+                placedCount++
+            }
+        }
+        // (placed first, with last tick's aim - the server checks the click against that - then adjust the aim)
         if (over > 0.05 && yawErr < 50f) {
             if (diag == null) {
                 // straight: keep the yaw, let the pitch settle on the middle of the block's side
@@ -588,16 +599,6 @@ object Navigator {
             crouchTicks = 0
         }
 
-        // place once clearly past the edge and crouched (the server has us there), crosshair on the face
-        if (!BwWorld.solid(t) && placeCooldown == 0 && over >= 0.13 && crouchTicks >= 1) {
-            if (BwActions.clickFace(s, d)) {
-                placeCooldown = 1
-                lastProgressAt = now
-                lastPlaceAt = now
-                lastPlaced = t
-                placedCount++
-            }
-        }
 
         // straight bridges: stay on the centre line
         if (diag == null) {
