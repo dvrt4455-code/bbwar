@@ -381,6 +381,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
         // knocked off a bridge: clutch before anything else
         if (clutch()) return
+        // a fireball coming at us: hit it back (before fights and everything else)
+        if (step != Step.SHOPPING && step != Step.SORT && deflectFireball()) return
 
         checkOwnBed()
         // hurt and someone's coming: eat a golden apple BEFORE the fight, not halfway through it
@@ -1036,6 +1038,44 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var moreBlocksTrips = 0
     private var tntWait = 0
     private var lastPaperQueue = 0L
+    private var fireballLogged: net.minecraft.entity.Entity? = null
+
+    /**
+     * Someone's fireball flying at us (within ~8 blocks, heading our way, not ours): turn onto it - aiming a
+     * little ahead of it - and hit it once it's in reach and under the crosshair. A hit fireball flies off the
+     * way we hit it (back at them).
+     */
+    private fun deflectFireball(): Boolean {
+        val p = mc.thePlayer
+        var fb: net.minecraft.entity.projectile.EntityFireball? = null
+        var bestD = 8.0 * 8.0
+        for (e in mc.theWorld.loadedEntityList) {
+            if (e !is net.minecraft.entity.projectile.EntityFireball || e.isDead) continue
+            if (e.shootingEntity === p) continue
+            val d = e.getDistanceSqToEntity(p)
+            if (d > bestD) continue
+            // moving toward us?
+            val vx = e.posX - e.prevPosX; val vy = e.posY - e.prevPosY; val vz = e.posZ - e.prevPosZ
+            val tx = p.posX - e.posX; val ty = p.posY + 1.0 - e.posY; val tz = p.posZ - e.posZ
+            if (vx * tx + vy * ty + vz * tz <= 0) continue
+            bestD = d; fb = e
+        }
+        val f = fb ?: return false
+        if (fireballLogged !== f) { fireballLogged = f; DebugLog.event("bedwars: fireball coming at us (${"%.1f".format(Math.sqrt(bestD))} blocks), hitting it back") }
+        val eyes = BwWorld.eyes()
+        // where it'll be next tick
+        val aim = Vec3(f.posX + (f.posX - f.prevPosX), f.posY + f.height / 2 + (f.posY - f.prevPosY), f.posZ + (f.posZ - f.prevPosZ))
+        val reach = eyes.distanceTo(Vec3(f.posX, f.posY + f.height / 2, f.posZ))
+        val mo = mc.objectMouseOver
+        // hit it with last tick's aim if it's under the crosshair, then keep the aim on it
+        if (reach <= 3.6 && mo != null && mo.entityHit === f) {
+            if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
+            p.swingItem()
+            mc.playerController.attackEntity(p, f)
+        }
+        BwAim.lookAt(aim, 40f)
+        return reach <= 4.5 // close: this is all we do this tick (further off, carry on while turning onto it)
+    }
     private var ownBedGoneAt = 0L
 
     // ------------------------------------------------------------------ diamonds & emeralds
