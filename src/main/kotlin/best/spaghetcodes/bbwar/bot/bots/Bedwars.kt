@@ -1799,8 +1799,18 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 DebugLog.event("bedwars: falling, stopped eating to clutch")
                 return false
             }
+            // they caught up: stop eating, fight (eating in their face just loses the fight)
+            val ce = opponent()
+            if (ce != null && p.getDistanceToEntity(ce) < 4f) {
+                eatingUntil = 0L
+                Mouse.rClickUp()
+                if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
+                lastEat = now - 2000
+                DebugLog.event("bedwars: ${ce.name} caught up while eating, fighting instead")
+                return false
+            }
             // keep getting away while we eat (slower, but every block of distance helps)
-            runFrom(opponent())
+            runFrom(ce)
             return true
         }
         if (eatingUntil != 0L) { eatingUntil = 0L; Movement.stopForward() }
@@ -1811,17 +1821,17 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             val d = if (e != null) p.getDistanceToEntity(e) else 99f
             // far enough: eat now (7.5 blocks, or 5 if they've stopped coming) - on the ground only (flying off a
             // knockback isn't "got away")
-            if (p.onGround && (e == null || d >= 7.5f || (d >= 5f && !approaching(e)))) {
+            if (p.onGround && (e == null || d >= 9f || (d >= 6.5f && !approaching(e)))) {
                 retreating = false
                 startEating("got away, enemy ${"%.1f".format(d)} blocks off")
                 return true
             }
-            if (now - retreatStart > 4000) {
-                // they keep up: eat anyway if it's that or die, otherwise fight on and try again shortly
+            if (now - retreatStart > 3000) {
+                // they keep up: no room to eat - fight (try healing again a bit later)
                 retreating = false
-                if (p.health <= 6f) startEating("couldn't get away, ${"%.1f".format(d)} blocks")
-                else { lastEat = now - 3000; DebugLog.event("bedwars: couldn't get away to heal, fighting on") }
-                return p.health <= 6f
+                lastEat = now - 2000
+                DebugLog.event("bedwars: couldn't get away to heal (${"%.1f".format(d)} blocks), fighting")
+                return false
             }
             runFrom(e)
             return true
@@ -1832,14 +1842,16 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val e = opponent() ?: return false
         val d = p.getDistanceToEntity(e)
         if (d > 16f) return false // nobody near: no hurry
-        if (d >= 7.5f) {
+        // winning anyway (they're as low or lower, or nearly dead): no need to heal, finish them
+        if (e.health <= p.health || e.health <= 8f) return false
+        if (d >= 9f) {
             if (!p.onGround) return false
             startEating("an enemy ${"%.1f".format(d)} blocks away")
             return true
         }
         // right on us (in sword range): running just hands them free hits on our back (that's how most
         // "ran off to heal" deaths went) - fight on; we eat once a knockback trade gives us a gap
-        if (d < 3.5f && p.health > 3f) return false
+        if (d < 3.5f) return false
         // too close to eat: run off first, eat once there's room
         retreating = true
         retreatStart = now
@@ -2048,9 +2060,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val hp = mc.thePlayer.health
         // eat only with a little room (eating in their face just loses the trade), or when it's that or die
         val eatRoom = true // too close to eat: we run off first (preHeal)
-        if (hp <= eatAt() - 2f && eatRoom && dist >= 3.5f && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
+        val foe = opponent()
+        val winning = foe != null && (foe.health <= hp || foe.health <= 8f)
+        if (hp <= eatAt() - 2f && eatRoom && !winning && dist >= 3.5f && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
             !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.regeneration)) {
-            if (dist >= 7.5f && mc.thePlayer.onGround) startEating("in the fight")
+            if (dist >= 9f && mc.thePlayer.onGround) startEating("in the fight")
             else {
                 retreating = true
                 retreatStart = now
