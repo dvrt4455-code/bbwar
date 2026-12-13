@@ -9,6 +9,8 @@ import net.minecraft.util.BlockPos
 import net.minecraft.util.EnumFacing
 import java.util.PriorityQueue
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.atan2
 import kotlin.math.sqrt
 
@@ -509,6 +511,40 @@ object Navigator {
      * un-crouched (fast); right at the edge crouch (so we can't fall), place against the side of the block
      * we're on, un-crouch and keep walking. A block is only placed once the crosshair is on that face.
      */
+    /** The block holding us up: right under our feet, or (standing on its edge/corner) one beside it. */
+    fun support(): BlockPos? {
+        val p = mc.thePlayer ?: return null
+        val f = BwWorld.feet()
+        if (BwWorld.solid(f.down())) return f.down()
+        var best: BlockPos? = null
+        var bestD = 99.0
+        for (dx in -1..1) for (dz in -1..1) {
+            val b = f.down().add(dx, 0, dz)
+            if (!BwWorld.solid(b)) continue
+            // our box is 0.6 wide: it touches b if our centre is within 0.8 of its centre on both axes
+            val ox = abs(p.posX - (b.x + 0.5)); val oz = abs(p.posZ - (b.z + 0.5))
+            if (ox > 0.81 || oz > 0.81) continue
+            val dd = ox * ox + oz * oz
+            if (dd < bestD) { bestD = dd; best = b }
+        }
+        return best
+    }
+
+    /** Hanging on the corner of a block (nothing straight under our feet): shuffle back onto it, crouched. */
+    private fun stepOntoSupport(sup: BlockPos): Status {
+        val p = mc.thePlayer
+        val vx = sup.x + 0.5 - p.posX
+        val vz = sup.z + 0.5 - p.posZ
+        val yawR = Math.toRadians(p.rotationYaw.toDouble())
+        val fwdX = -sin(yawR); val fwdZ = cos(yawR)
+        val fwd = vx * fwdX + vz * fwdZ
+        Movement.startSneaking(); Movement.stopSprinting()
+        if (fwd > 0.1) { Movement.stopBackward(); Movement.startForward() } else if (fwd < -0.1) { Movement.stopForward(); Movement.startBackward() } else { Movement.stopForward(); Movement.stopBackward() }
+        val side = vx * cos(yawR) + vz * sin(yawR)
+        if (abs(side) > 0.1) strafeToward(vx, vz) else Movement.clearLeftRight()
+        return Status.MOVING
+    }
+
     private fun speedBridge(d: EnumFacing): Status {
         val p = mc.thePlayer
         if (BwWorld.blockCount() == 0) {
@@ -522,6 +558,10 @@ object Navigator {
         var s = f.down()
         if (!BwWorld.solid(s)) s = s.offset(d.opposite)
         if (!BwWorld.solid(s)) {
+            // standing on the corner of a block beside us (a diagonal bridge): get back onto it - doing
+            // nothing here froze us for 13 s once
+            val sup = support()
+            if (p.onGround && sup != null) return stepOntoSupport(sup)
             Movement.stopBackward()
             return Status.MOVING // nothing under us (knocked off / falling)
         }
@@ -807,7 +847,11 @@ object Navigator {
 
     private class Node(val pos: BlockPos, val g: Double, val f: Double, val parent: Node?, val dir: EnumFacing?, val bridged: Boolean)
 
-    private fun plan(start: BlockPos, t: BlockPos) {
+    private fun plan(start0: BlockPos, t: BlockPos) {
+        // on the corner of a block (nothing right under our feet): plan from the block we're really on, not
+        // from mid-air (the route then walked straight off the edge)
+        val sup = if (mc.thePlayer?.onGround == true && !BwWorld.solid(start0.down())) support() else null
+        val start = if (sup != null) sup.up() else start0
         plannedAt = System.currentTimeMillis()
         idx = 0
         // greedy toward the target, but not so greedy it bridges past islands it could walk over

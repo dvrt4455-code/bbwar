@@ -1959,6 +1959,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     /** HP under which we eat before / in a fight: higher once there are no respawns. */
     private fun eatAt(): Float = if (ownBedGone) 14f else 12f
+    /** Only this low (and well behind them) do we break off a fight to go and heal. */
+    private val RETREAT_HP = 7f
 
     /**
      * Hurt and an enemy is coming (but not hitting us yet): eat a golden apple now so the fight starts at
@@ -2084,6 +2086,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // right on us (in sword range): running just hands them free hits on our back (that's how most
         // "ran off to heal" deaths went) - fight on; we eat once a knockback trade gives us a gap
         if (d < 3.5f) return false
+        // running off costs the fight (they chase and hit our back): only when it's clearly lost otherwise -
+        // low AND well behind them. Anything closer than that: fight it out
+        if (p.health > RETREAT_HP || e.health < p.health + 6f) return false
         // too close to eat: run off first, eat once there's room
         retreating = true
         retreatStart = now
@@ -2307,7 +2312,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (hp <= eatAt() - 2f && eatRoom && !winning && dist >= 3.5f && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
             !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.regeneration)) {
             if (dist >= 9f && mc.thePlayer.onGround) startEating("in the fight")
-            else {
+            else if (hp <= RETREAT_HP && foe != null && foe.health >= hp + 6f) {
                 retreating = true
                 retreatStart = now
                 stopFight()
