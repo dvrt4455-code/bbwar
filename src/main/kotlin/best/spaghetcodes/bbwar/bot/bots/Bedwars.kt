@@ -382,6 +382,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
         // knocked off a bridge: clutch before anything else
         if (clutch()) return
+        // carrying diamonds / emeralds away from home and in danger: throw them to a teammate or into the void
+        if (tossGems()) return
         // a fireball coming at us: hit it back (before fights and everything else)
         if (step != Step.SHOPPING && step != Step.SORT && deflectFireball()) return
 
@@ -515,7 +517,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                     atOurBed -> "at our bed"; closingIn -> "coming at us"; else -> "close by" }}, ${"%.1f".format(enemyDist)} blocks)")
                 chasing = true
                 guarding = false
-                if (closingIn && !atOurBed && letThemCome(enemy, enemyDist)) return
+                if (PATIENT_FIGHTS && closingIn && !atOurBed && letThemCome(enemy, enemyDist)) return
                 chase(enemy)
                 return
             }
@@ -1039,6 +1041,68 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var moreBlocksTrips = 0
     private var tntWait = 0
     private var lastPaperQueue = 0L
+    private var tossUntil = 0L
+    private var tossNextAt = 0L
+    private var tossAim: Vec3? = null
+
+    /**
+     * Dying hands everything we carry to whoever killed us - diamonds and emeralds included. So when we have
+     * some away from home and things look dangerous (an enemy within 9 blocks, or low on health), throw them:
+     * to a teammate within 8 blocks if there is one, otherwise out over the void (gone, but not theirs).
+     * Opens our inventory and drops the stacks (Ctrl+Q style) while looking that way.
+     */
+    private fun tossGems(): Boolean {
+        val p = mc.thePlayer
+        val now = System.currentTimeMillis()
+        val c = p.inventoryContainer
+        fun gemSlots() = (9..44).filter { val st = c.inventorySlots[it].stack; st != null && (st.item == net.minecraft.init.Items.diamond || st.item == net.minecraft.init.Items.emerald) }
+        if (now < tossUntil) {
+            val aim = tossAim
+            if (aim != null) BwAim.lookAt(aim, 30f)
+            if (mc.currentScreen !is net.minecraft.client.gui.inventory.GuiInventory) {
+                if (BwActions.lookingAt(aim ?: return true, 12.0)) mc.displayGuiScreen(net.minecraft.client.gui.inventory.GuiInventory(p))
+                return true
+            }
+            if (now < tossNextAt) return true
+            val slot = gemSlots().firstOrNull()
+            if (slot == null) { p.closeScreen(); tossUntil = 0L; return false }
+            mc.playerController.windowClick(c.windowId, slot, 1, 4, p) // drop the whole stack
+            tossNextAt = now + RandomUtils.randomIntInRange(120, 220)
+            return true
+        }
+        if (step == Step.SHOPPING || step == Step.SORT || step == Step.DEAD || !p.onGround) return false
+        val slots = gemSlots()
+        if (slots.isEmpty()) return false
+        val home = spawn
+        if (home != null && p.getDistanceSq(home) < 20.0 * 20.0) return false // at home: the ender chest takes them
+        val e = opponent()
+        val danger = (e != null && p.getDistanceToEntity(e) < 9f) || p.health <= 8f
+        if (!danger) return false
+        // a teammate close by?
+        val mate = mc.theWorld.playerEntities.filter { it !== p && sameArmorColor(p, it) && it.getDistanceToEntity(p) < 8f }
+            .minByOrNull { it.getDistanceToEntity(p) }
+        val aim: Vec3 = if (mate != null) Vec3(mate.posX, mate.posY + 1.0, mate.posZ) else {
+            // the nearest direction with void under it within 3 blocks
+            var best: Vec3? = null
+            for (k in 0 until 16) {
+                val a = Math.toRadians(k * 22.5)
+                val ok = (1..3).any { d ->
+                    val b = BlockPos(p.posX - Math.sin(a) * d, p.posY - 0.5, p.posZ + Math.cos(a) * d)
+                    (0..6).none { BwWorld.solid(b.down(it)) }
+                }
+                if (ok) { best = Vec3(p.posX - Math.sin(a) * 4, p.posY + 1.2, p.posZ + Math.cos(a) * 4); break }
+            }
+            best ?: return false // no void next to us and no teammate: keep them
+        }
+        val n = slots.sumOf { c.inventorySlots[it].stack.stackSize }
+        DebugLog.event("bedwars: throwing $n diamonds/emeralds ${if (mate != null) "to ${mate.name}" else "into the void"} (danger)")
+        tossAim = aim
+        tossUntil = now + 2500
+        tossNextAt = now + 250
+        Navigator.stop()
+        Movement.clearAll()
+        return true
+    }
     private var fireballLogged: net.minecraft.entity.Entity? = null
 
     /**
@@ -1126,7 +1190,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val now = System.currentTimeMillis()
         // gems lying close by
         val here = Vec3(p.posX, p.posY, p.posZ)
-        val item = BwWorld.nearestItem("emerald", here, 35.0) ?: BwWorld.nearestItem("diamond", here, 35.0)
+        // rushing (to a bed / hunting): only ones right by our way; from home: further
+        val range = if (step == Step.COLLECT || step == Step.HOME) 30.0 else 12.0
+        val item = BwWorld.nearestItem("emerald", here, range) ?: BwWorld.nearestItem("diamond", here, range)
         if (item != null && abs(item.posY - p.posY) < 12) {
             startGems(BlockPos(item.posX, item.posY, item.posZ), item, "${item.entityItem.displayName} lying ${"%.0f".format(p.getDistanceToEntity(item))} blocks away")
             return true
@@ -1160,16 +1226,16 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // picked up / gone, or taking too long: back to what we were doing
         val itemGone = it0 != null && (it0.isDead || !mc.theWorld.loadedEntityList.contains(it0))
         val atGen = it0 == null && Navigator.distTo(t) < 1.2
-        if (itemGone || now - gemStart > 25000) {
+        if (itemGone || now - gemStart > 15000) {
             // more lying around right here? get those too
             val more = BwWorld.nearestItem("emerald", Vec3(p.posX, p.posY, p.posZ), 6.0) ?: BwWorld.nearestItem("diamond", Vec3(p.posX, p.posY, p.posZ), 6.0)
-            if (more != null && now - gemStart < 25000) { gemItem = more; gemTarget = BlockPos(more.posX, more.posY, more.posZ); return }
+            if (more != null && now - gemStart < 15000) { gemItem = more; gemTarget = BlockPos(more.posX, more.posY, more.posZ); return }
             Navigator.stop(); go(gemReturn); return
         }
         if (atGen) {
             // on the generator: wait for what's there to be picked up (a few seconds), then go
             Movement.clearAll()
-            if (now - gemStart > 6000 || BwWorld.nearestItem("diamond", Vec3(p.posX, p.posY, p.posZ), 2.5) == null &&
+            if (now - gemStart > 5000 || BwWorld.nearestItem("diamond", Vec3(p.posX, p.posY, p.posZ), 2.5) == null &&
                 BwWorld.nearestItem("emerald", Vec3(p.posX, p.posY, p.posZ), 2.5) == null) { Navigator.stop(); go(gemReturn) }
             return
         }
@@ -2022,6 +2088,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private var climbLogged = false
     private var sumoMode = false
+    // the "sumo style by the void" and "let them come to us" fight styles: off (the fights went worse with them)
+    private val SUMO_FIGHTS = false
+    private val PATIENT_FIGHTS = false
     private var patientUntil = 0L
     private var patientFor: String? = null
     private var patientLogged: String? = null
@@ -2137,11 +2206,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         climbLogged = false
         // they're coming in (walking or jumping at us): wait for them on our spot and get the first hit as they
         // land in reach, rather than running into their sword
-        if (enemy0 != null && dist > 3.6f && approaching(enemy0) && letThemCome(enemy0, dist)) return
+        if (PATIENT_FIGHTS && enemy0 != null && dist > 3.6f && approaching(enemy0) && letThemCome(enemy0, dist)) return
 
         // near the void (us or them) and not on a 1-wide bridge: fight like the Sumo bot - keep away from our
         // edges, never back toward the void, sneak at an edge ahead, w-tap, push them toward theirs
-        if (enemy0 != null && !onBridge(enemy0) && mc.thePlayer.onGround) {
+        if (SUMO_FIGHTS && enemy0 != null && !onBridge(enemy0) && mc.thePlayer.onGround) {
             val me = mc.thePlayer
             val meEdgy = WorldUtils.airInBack(me, 3f) || WorldUtils.airOnLeft(me, 3f) || WorldUtils.airOnRight(me, 3f) || WorldUtils.airInFront(me, 2f)
             val themEdgy = WorldUtils.airInBack(enemy0, 3f) || WorldUtils.airOnLeft(enemy0, 3f) || WorldUtils.airOnRight(enemy0, 3f)
