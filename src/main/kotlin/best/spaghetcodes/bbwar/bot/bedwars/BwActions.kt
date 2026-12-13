@@ -46,7 +46,7 @@ object BwActions {
             // block we aren't looking at gets thrown back by the server - the vanishing blocks)
             val mo = mc.objectMouseOver
             val onBlock = mo != null && mo.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK && mo.blockPos == against
-            if (now - placeWaitSince > 450 && onBlock && lookingAt(aim, 6.0) && placeReady()) {
+            if (now - placeWaitSince > 450 && onBlock && lookingAt(aim, 6.0) && aimSteady() && placeReady()) {
                 if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, aim)) {
                     p.swingItem()
                     lastPlaceAt = now
@@ -79,6 +79,17 @@ object BwActions {
         }
     }
     private var lastPlaceAt = 0L
+
+    /**
+     * The aim hasn't moved much since last tick. The server checks a click against the rotation we sent LAST
+     * tick: placing in the same tick as a big turn = a click at where we were looking before = taken back.
+     */
+    fun aimSteady(maxDeg: Float = 6f): Boolean {
+        val p = mc.thePlayer ?: return false
+        val dy = abs(net.minecraft.util.MathHelper.wrapAngleTo180_float(p.rotationYaw - p.prevRotationYaw))
+        val dp = abs(p.rotationPitch - p.prevRotationPitch)
+        return dy <= maxDeg && dp <= maxDeg
+    }
     /** At most one block every 110 ms from these helpers: a burst of clicks is what the server throws back. */
     private fun placeReady() = System.currentTimeMillis() - lastPlaceAt >= 110
     private var placeWaitSpot: BlockPos? = null
@@ -115,19 +126,31 @@ object BwActions {
         val p = mc.thePlayer ?: return false
         if (BwWorld.solid(spot)) return true
         if (!BwWorld.holdBlocks()) return false
-        if (placeAt(spot)) return true
         val look = p.getLook(1f)
+        val eyes = BwWorld.eyes()
+        // one face to go for (not a different one every tick - that kept the camera whipping about)
+        var bestF: EnumFacing? = null
+        var bestHit: Vec3? = null
+        var bestDot = -2.0
         for (f in PLACE_ORDER) {
             val against = spot.offset(f)
             if (!BwWorld.solid(against)) continue
             val side = f.opposite
             val hit = Vec3(against.x + 0.5 + side.frontOffsetX * 0.5, against.y + 0.5 + side.frontOffsetY * 0.5, against.z + 0.5 + side.frontOffsetZ * 0.5)
-            val eyes = BwWorld.eyes()
             val d = eyes.distanceTo(hit)
             if (d > 4.5) continue
-            val dir = Vec3((hit.xCoord - eyes.xCoord) / d, (hit.yCoord - eyes.yCoord) / d, (hit.zCoord - eyes.zCoord) / d)
-            val dot = look.xCoord * dir.xCoord + look.yCoord * dir.yCoord + look.zCoord * dir.zCoord
-            if (dot < Math.cos(Math.toRadians(20.0))) { BwAim.lookAt(hit, 45f); continue }
+            val dot = (look.xCoord * (hit.xCoord - eyes.xCoord) + look.yCoord * (hit.yCoord - eyes.yCoord) + look.zCoord * (hit.zCoord - eyes.zCoord)) / d
+            if (dot > bestDot) { bestDot = dot; bestF = f; bestHit = hit }
+        }
+        val f = bestF ?: return false
+        val hit = bestHit!!
+        val against = spot.offset(f)
+        val side = f.opposite
+        BwAim.lookAt(hit, 45f)
+        // the normal way first: crosshair on the face
+        if (clickFace(against, side)) return true
+        // else only with the aim settled on it (last tick too) - otherwise the server takes it back
+        if (bestDot >= Math.cos(Math.toRadians(10.0)) && aimSteady() && placeReady()) {
             if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, hit)) {
                 p.swingItem()
                 lastPlaceAt = System.currentTimeMillis()
@@ -137,6 +160,7 @@ object BwActions {
         }
         return false
     }
+
 
     /** Tower straight up one block at a time (jump, place under our feet). Call every tick. */
     var pillarJumpAt = 0L
@@ -183,7 +207,7 @@ object BwActions {
                 // the crosshair isn't on the block below yet: place against it directly (same as a click there)
                 val below = base.down()
                 val mo = mc.objectMouseOver
-                if (BwWorld.solid(below) && p.rotationPitch > 82f && placeReady() && mo != null && mo.blockPos == below) {
+                if (BwWorld.solid(below) && p.rotationPitch > 82f && aimSteady() && placeReady() && mo != null && mo.blockPos == below) {
                     val hit = Vec3(below.x + 0.5, below.y + 1.0, below.z + 0.5)
                     if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, below, EnumFacing.UP, hit)) {
                         p.swingItem(); lastPlaceAt = System.currentTimeMillis(); notePlaced(base, "build up")
@@ -202,6 +226,7 @@ object BwActions {
         val mo = mc.objectMouseOver ?: return false
         if (mo.typeOfHit != net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK) return false
         if (mo.blockPos != against || mo.sideHit != side) return false
+        if (!aimSteady(12f)) return false // still turning: next tick
         if (!BwWorld.holdBlocks()) return false
         val placed = mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, mo.hitVec)
         if (placed) { lastPlaceAt = System.currentTimeMillis(); notePlaced(against.offset(side), "click") }

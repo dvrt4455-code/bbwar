@@ -2271,7 +2271,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         Movement.stopBackward()
         Movement.clearLeftRight()
         if (off < 50f) Movement.startForward() else Movement.stopForward()
-        if (!BwActions.clickFace(g, face)) BwActions.placeNow(spot)
+        BwActions.clickFace(g, face) // (one aim target only: two fighting each other whipped the camera about)
         return true
     }
 
