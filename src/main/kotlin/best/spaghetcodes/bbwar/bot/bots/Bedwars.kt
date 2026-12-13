@@ -263,6 +263,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             // Hypixel's NPCs / hologram players: scrambled names and not in the tab list
             if (e.name.contains("§") || mc.netHandler?.getPlayerInfo(e.uniqueID) == null) continue
             if (armorColor(e) == null) continue // shopkeepers and other NPCs wear no team armour
+            if ((unreachable[e.name] ?: 0L) > System.currentTimeMillis() && me.hurtTime == 0) continue // behind a wall
             // the one that matters: close AND on about our level (reachable) beats one far above / below us
             val dy = Math.abs(e.posY - me.posY)
             var d = me.getDistanceSqToEntity(e) + (if (dy > 3) 400.0 + dy * dy * 4 else 0.0)
@@ -1809,6 +1810,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (me.isOnSameTeam(e) || sameArmorColor(me, e)) continue
             if (e.name.contains("§") || mc.netHandler?.getPlayerInfo(e.uniqueID) == null) continue
             if (armorColor(e) == null) continue
+            if ((unreachable[e.name] ?: 0L) > System.currentTimeMillis()) continue // behind a wall: can't get at them
             val d = e.getDistanceSq(bed)
             if (abs(e.posY - bed.y) > 8) continue
             // near it (24), or further out (32) while the defence is being broken or they're coming at it
@@ -2089,6 +2091,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private var climbLogged = false
     private var sumoMode = false
+    private var wallSince = 0L
+    private var wallLogged: BlockPos? = null
+    private var stallKey = ""
+    private var stallSince = 0L
+    /** Players we can't get at right now (behind a wall): no fights with them until then. */
+    private val unreachable = HashMap<String, Long>()
     // the "sumo style by the void" and "let them come to us" fight styles: off (the fights went worse with them)
     private val SUMO_FIGHTS = false
     private val PATIENT_FIGHTS = false
@@ -2184,6 +2192,39 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 DebugLog.event("bedwars: ${"%.1f".format(hp)} hp, running off to heal")
             }
             return
+        }
+        // a block between us and them (our swings hit it, not them): dig through it if it's a placed block,
+        // otherwise give this one up for a bit and go round - no swinging at a wall for a minute
+        val tgt = opponent()
+        val mo0 = mc.objectMouseOver
+        if (tgt != null && dist <= 3.6f && mo0 != null && mo0.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK) {
+            if (wallSince == 0L) wallSince = now
+            if (now - wallSince > 1200) {
+                val wb = mo0.blockPos
+                if (canBreak(wb) && !BwActions.floorWithDropBelow(wb)) {
+                    if (wallLogged != wb) { wallLogged = wb; DebugLog.event("bedwars: ${BwWorld.block(wb).localizedName} between us and ${tgt.name}, digging through") }
+                    Mouse.stopLeftAC()
+                    BwActions.mine(wb)
+                    return
+                }
+                DebugLog.event("bedwars: can't reach ${tgt.name} (a block in the way), leaving them for now")
+                unreachable[tgt.name] = now + 10000
+                wallSince = 0L
+                stopFight()
+                return
+            }
+        } else wallSince = 0L
+        // nobody's hurt anybody for a long while: this fight isn't happening, move on
+        if (tgt != null) {
+            val key = "${"%.0f".format(mc.thePlayer.health)}/${"%.0f".format(tgt.health)}"
+            if (key != stallKey) { stallKey = key; stallSince = now }
+            else if (now - stallSince > 12000 && combo == 0) {
+                DebugLog.event("bedwars: no hits either way for 12 s against ${tgt.name}, moving on")
+                unreachable[tgt.name] = now + 10000
+                stallSince = now
+                stopFight()
+                return
+            }
         }
         if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
         Movement.stopSneaking() // no crouching in a fight (that was left on from digging at their bed)
