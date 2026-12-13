@@ -38,6 +38,7 @@ object DebugLog {
                 file = File(d, "game-" + SimpleDateFormat("yyyyMMdd-HHmmss").format(Date()) + ".log")
                 startMs = System.currentTimeMillis()
                 buf.setLength(0)
+                buf.append("# BBWar version ${best.spaghetcodes.bbwar.DuckDueller.VERSION}\n")
                 buf.append("# DuckDueller debug log. one line per game tick: d = distance, rot = our yaw/pitch change this tick,\n")
                 buf.append("# err = degrees from where the aim wants to be, flags P = projectile aim, A = rod aim, R = right click held\n")
                 buf.append("# '!!' lines are things that may look bot-like. a summary is at the end\n")

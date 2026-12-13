@@ -24,6 +24,12 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      # every build gets its own number (in the jar's name, the mod version, chat and the debug log)
+      - name: Stamp the build number
+        run: |
+          sed -i 's/const val VERSION = "[^"]*"/const val VERSION = "0.1.${{ github.run_number }}"/' src/main/kotlin/best/spaghetcodes/bbwar/DuckDueller.kt
+          sed -i 's/^version = "[^"]*"/version = "0.1.${{ github.run_number }}"/' build.gradle.kts
+
       # a download that stalls makes Gradle wait forever: each attempt gets a hard time limit, and one retry
       - name: Build
         run: |
@@ -40,5 +46,5 @@ jobs:
       - name: Upload jar
         uses: actions/upload-artifact@v4
         with:
-          name: BBWar-jar
+          name: BBWar-jar-build-${{ github.run_number }}
           path: build/libs/*.jar

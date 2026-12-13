@@ -204,6 +204,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     override fun noGameRequeueSeconds(): Int = 300
 
     override fun onGameStart() {
+        ChatUtils.info("BBWar version ${best.spaghetcodes.bbwar.DuckDueller.VERSION}")
         val p = mc.thePlayer ?: return
         inGame = true
         spawn = BwWorld.feet()
