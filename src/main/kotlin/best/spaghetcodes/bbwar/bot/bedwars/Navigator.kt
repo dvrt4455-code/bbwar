@@ -889,7 +889,7 @@ object Navigator {
                 }
                 if (to == null) continue
                 if (avoid.containsKey(to.toLong())) continue
-                val g = cur.g + cost + turn + (if (!bridged && cost < 4.0 && atEdge(to)) 0.5 else 0.0)
+                val g = cur.g + cost + turn + (if (!bridged && cost < 4.0 && atEdge(to)) 1.5 else 0.0) // keep to the middle, away from drops
                 val key = to.toLong()
                 if (g < (best[key] ?: Double.MAX_VALUE)) {
                     best[key] = g

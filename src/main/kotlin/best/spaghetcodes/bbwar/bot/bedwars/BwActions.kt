@@ -41,9 +41,15 @@ object BwActions {
             // and stalling here forever before)
             val now = System.currentTimeMillis()
             if (placeWaitSpot != spot) { placeWaitSpot = spot; placeWaitSince = now }
-            if (now - placeWaitSince > 300 && lookingAt(aim, 12.0)) {
+            // (only with the crosshair on that very block, just another face of it / an edge: a click at a
+            // block we aren't looking at gets thrown back by the server - the vanishing blocks)
+            val mo = mc.objectMouseOver
+            val onBlock = mo != null && mo.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK && mo.blockPos == against
+            if (now - placeWaitSince > 450 && onBlock && lookingAt(aim, 6.0) && placeReady()) {
                 if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, aim)) {
                     p.swingItem()
+                    lastPlaceAt = now
+                    notePlaced(spot, "place")
                     placeWaitSpot = null
                     return true
                 }
@@ -54,6 +60,26 @@ object BwActions {
     }
 
     private var pillarBase: BlockPos? = null
+    // every block we place, checked again a moment later: did the server keep it? (blocks vanishing = ghosts)
+    private val recent = ArrayList<Triple<BlockPos, Long, String>>()
+    var ghostCount = 0
+    fun notePlaced(pos: BlockPos, how: String) { recent.add(Triple(pos, System.currentTimeMillis(), how)) }
+    fun checkGhosts() {
+        val now = System.currentTimeMillis()
+        val it = recent.iterator()
+        while (it.hasNext()) {
+            val (pos, at, how) = it.next()
+            if (now - at < 700) continue
+            it.remove()
+            if (!BwWorld.solid(pos) && mc.theWorld?.isBlockLoaded(pos) == true) {
+                ghostCount++
+                DebugLog.event("bedwars: block placed ($how) at $pos was taken back by the server (ghost #$ghostCount)")
+            }
+        }
+    }
+    private var lastPlaceAt = 0L
+    /** At most one block every 110 ms from these helpers: a burst of clicks is what the server throws back. */
+    private fun placeReady() = System.currentTimeMillis() - lastPlaceAt >= 110
     private var placeWaitSpot: BlockPos? = null
     private var placeWaitSince = 0L
 
@@ -100,9 +126,11 @@ object BwActions {
             if (d > 4.5) continue
             val dir = Vec3((hit.xCoord - eyes.xCoord) / d, (hit.yCoord - eyes.yCoord) / d, (hit.zCoord - eyes.zCoord) / d)
             val dot = look.xCoord * dir.xCoord + look.yCoord * dir.yCoord + look.zCoord * dir.zCoord
-            if (dot < Math.cos(Math.toRadians(35.0))) { BwAim.lookAt(hit, 45f); continue }
+            if (dot < Math.cos(Math.toRadians(20.0))) { BwAim.lookAt(hit, 45f); continue }
             if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, hit)) {
                 p.swingItem()
+                lastPlaceAt = System.currentTimeMillis()
+                notePlaced(spot, "clutch")
                 return true
             }
         }
@@ -153,9 +181,12 @@ object BwActions {
             if (!placeAt(base)) {
                 // the crosshair isn't on the block below yet: place against it directly (same as a click there)
                 val below = base.down()
-                if (BwWorld.solid(below) && p.rotationPitch > 70f) {
+                val mo = mc.objectMouseOver
+                if (BwWorld.solid(below) && p.rotationPitch > 82f && placeReady() && mo != null && mo.blockPos == below) {
                     val hit = Vec3(below.x + 0.5, below.y + 1.0, below.z + 0.5)
-                    if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, below, EnumFacing.UP, hit)) p.swingItem()
+                    if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, below, EnumFacing.UP, hit)) {
+                        p.swingItem(); lastPlaceAt = System.currentTimeMillis(); notePlaced(base, "build up")
+                    }
                 }
             }
         }
@@ -172,6 +203,7 @@ object BwActions {
         if (mo.blockPos != against || mo.sideHit != side) return false
         if (!BwWorld.holdBlocks()) return false
         val placed = mc.playerController.onPlayerRightClick(p, mc.theWorld, p.heldItem, against, side, mo.hitVec)
+        if (placed) { lastPlaceAt = System.currentTimeMillis(); notePlaced(against.offset(side), "click") }
         if (placed) p.swingItem()
         return placed
     }

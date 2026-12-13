@@ -214,6 +214,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         goneBeds.clear()
         BwScoreboard.reset()
         resultCounted = false
+        trail.clear()
         huntBase = 0
         repositionTo = null
         targetBed = null
@@ -326,6 +327,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         forceOpponent(findOpponent())
         // the sidebar: which teams still have a bed; and whose bed is whose (their players hang around it)
         BwScoreboard.update()
+        BwActions.checkGhosts()
+        if (p.onGround && BwWorld.solid(BwWorld.feet().down())) {
+            val f0 = BwWorld.feet()
+            if (trail.isEmpty() || trail.last() != f0) { trail.add(f0); if (trail.size > 60) trail.removeAt(0) }
+        }
         if (p.ticksExisted % 20 == 0) for (e in mc.theWorld.playerEntities) {
             if (e === p || sameArmorColor(p, e) || armorColor(e) == null) continue
             for (b in enemyBases) if (e.getDistanceSq(b) < 18.0 * 18.0) BwScoreboard.vote(b, e)
@@ -692,7 +698,13 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (iron > lastIronSeen) lastIronGainAt = now
         lastIronSeen = iron
         val waited = now - collectStartedAt
-        if (iron >= collectUntilIron || waited > 45000) {
+        val gold = BwWorld.count("ingotGold")
+        // sometimes (about every other trip) hang on a bit for the gold for a TNT, when it's close (5+ gold)
+        if (iron >= collectUntilIron && tntWait == 0) tntWait = if (RandomUtils.randomIntInRange(0, 99) < 50) 1 else 2
+        val waitGold = tntWait == 1 && gold in 5..7 && !BwWorld.has("tnt") && tntWorthIt() && waited < 70000
+        if (waitGold && now - tntWaitLog > 8000) { tntWaitLog = now; DebugLog.event("bedwars: waiting for 8 gold for a TNT ($gold now)") }
+        if ((iron >= collectUntilIron && !waitGold) || waited > 75000) {
+            tntWait = 0
             collectStartedAt = 0L
             Navigator.stop()
             go(Step.TO_SHOP)
@@ -971,6 +983,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // most bed defences are wool: shears cut it in a moment (and you keep them after dying)
         Shop.Want("Shears", "Tools", 20) { BwWorld.has("shears") },
         // gold: iron armour (permanent) first, then golden apples to eat in fights, then an iron sword
+        // TNT before armour when we're going for a bed and there's a bed left to go for (8 gold)
+        Shop.Want("TNT", "Utility", 0, 8) { BwWorld.count("tnt") >= 1 || !tntWorthIt() },
         Shop.Want("Iron Armor", "Armor", 0, 12) { wearing("bootsIron") || wearing("bootsDiamond") },
         Shop.Want("Golden Apple", "Utility", 0, 3) { BwWorld.count("appleGold") >= 2 },
         // opens a bed's defence in one go
@@ -987,12 +1001,17 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         Shop.Want("Wool", "Blocks", 4) { BwWorld.blockCount() >= 192 }
     )
 
+    /** Worth carrying TNT: an enemy bed still standing to go for. */
+    private fun tntWorthIt(): Boolean = (enemyBeds - goneBeds).any { !BwScoreboard.bedGone(it) }
+
     private fun wearing(kind: String): Boolean {
         val boots = mc.thePlayer?.inventory?.armorInventory?.get(0) ?: return false
         return boots.unlocalizedName.contains(kind)
     }
 
     private var moreBlocksTrips = 0
+    private var tntWait = 0
+    private var tntWaitLog = 0L
 
     /**
      * Don't set off on a long bridge with a handful of blocks (it runs out halfway and stands in the void):
@@ -1120,12 +1139,25 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * Place TNT against the defence in front of the bed (on Hypixel it lights itself), get clear for its fuse,
      * then carry on digging what's left. True while busy with it.
      */
+    /**
+     * TNT on a bed's defence (how players do it): Hypixel TNT lights itself as soon as it's placed and goes off a
+     * few seconds later. It blows wool and wood (and weaker stuff) open but does nothing through glass (blast
+     * proof - an outer glass layer protects everything behind it) or obsidian. So: glass outside -> break the
+     * glass by hand first (it's quick), obsidian -> no TNT. Put it right against the defence next to the bed,
+     * back off at least 5.5 blocks along the way we came (onto blocks we stood on - not toward the void, the blast
+     * knocks you), wait until the lit TNT is actually gone, then go back in and finish the bed with tools.
+     */
     private fun tntStep(bed: BlockPos, obstacle: BlockPos?): Boolean {
         val now = System.currentTimeMillis()
         val p = mc.thePlayer
         if (tntPlacedAt != 0L) {
-            // running from our own TNT
-            if (now - tntPlacedAt > 3300) {
+            val spot = tntSpot
+            val lit = spot != null && mc.theWorld.loadedEntityList.any {
+                it is net.minecraft.entity.item.EntityTNTPrimed && it.getDistanceSq(spot) < 6.0 * 6.0
+            }
+            if (lit) tntSeenLit = true
+            // gone off (we saw it lit and now it's gone), or it's been long enough either way
+            if ((tntSeenLit && !lit && now - tntPlacedAt > 800) || now - tntPlacedAt > 6000) {
                 tntPlacedAt = 0L
                 Navigator.stop()
                 Movement.clearAll()
@@ -1133,14 +1165,19 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 return false
             }
             val back = tntBack
-            if (back != null) {
+            if (back != null && Navigator.distTo(back) > 0.8) {
                 Navigator.goTo(back, 0.8, false)
-                if (Navigator.tick() != Navigator.Status.MOVING) { Movement.stopForward(); Movement.startBackward() }
-            } else Movement.startBackward()
+                Navigator.tick()
+            } else { Navigator.stop(); Movement.clearAll(); Movement.startSneaking() } // wait there, crouched
             return true
         }
         if (obstacle == null || BwWorld.isBed(obstacle) || tntBed == bed || !BwWorld.has("tnt")) return false
         if (!canBreak(obstacle)) return false
+        val blk = BwWorld.block(obstacle)
+        if (blk == net.minecraft.init.Blocks.glass || blk == net.minecraft.init.Blocks.stained_glass ||
+            blk == net.minecraft.init.Blocks.obsidian) return false // TNT can't get through these: dig / skip
+        // somewhere to run to first: a spot we stood on 5.5+ blocks from here (the way we came in)
+        val run = trail.lastOrNull { it.distanceSq(obstacle) >= 5.5 * 5.5 && BwWorld.solid(it.down()) } ?: return false
         val face = BwActions.faceToward(obstacle)
         val spot = obstacle.offset(face)
         val f = BwWorld.feet()
@@ -1154,16 +1191,18 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 p.swingItem()
                 tntBed = bed
                 tntPlacedAt = now
-                // somewhere 5 blocks back the way we came
-                val dx = p.posX - (bed.x + 0.5)
-                val dz = p.posZ - (bed.z + 0.5)
-                val len = Math.sqrt(dx * dx + dz * dz).coerceAtLeast(0.1)
-                tntBack = BwWorld.feet().add((dx / len * 5).toInt(), 0, (dz / len * 5).toInt())
-                DebugLog.event("bedwars: TNT placed against ${BwWorld.block(obstacle).localizedName} at $obstacle, getting clear")
+                tntSpot = spot
+                tntSeenLit = false
+                tntBack = run
+                DebugLog.event("bedwars: TNT placed against ${blk.localizedName} at $obstacle, backing off to $run")
             }
         }
         return true
     }
+    private var tntSpot: BlockPos? = null
+    private var tntSeenLit = false
+    /** Where we've stood lately (newest last): a safe way back out. */
+    private val trail = ArrayList<BlockPos>()
     private var repositionTo: BlockPos? = null
     private var sideIndex = 0
     private var obstaclePos: BlockPos? = null
