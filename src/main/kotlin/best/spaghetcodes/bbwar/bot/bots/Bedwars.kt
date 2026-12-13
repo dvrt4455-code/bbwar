@@ -319,8 +319,13 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             // the one that matters: close AND on about our level (reachable) beats one far above / below us
             val dy = Math.abs(e.posY - me.posY)
             var d = me.getDistanceSqToEntity(e) + (if (dy > 3) 400.0 + dy * dy * 4 else 0.0)
-            // their bed is gone: a kill is a FINAL kill, go for them first
-            if (BwScoreboard.teamOf(e) in BwScoreboard.bedlessCodes()) d -= 1500.0
+            // their bed is gone: a kill is a FINAL kill, so they're worth a bit of a detour (not one across the map
+            // while someone else is in our face)
+            if (d < 30.0 * 30.0 && BwScoreboard.teamOf(e) in BwScoreboard.bedlessCodes()) d *= 0.6
+            // stick with who we're fighting (no flipping to someone else mid-fight), and hit back whoever hits us
+            val real = me.getDistanceSqToEntity(e)
+            if (fighting && e.name == fightTarget && real < 9.0 * 9.0) d -= 10000.0
+            if (me.hurtTime > 0 && me.lastAttacker === e && real < 6.0 * 6.0) d -= 5000.0
             if (d < bestD) {
                 bestD = d
                 best = e
@@ -470,6 +475,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 if (rd < 6f && abs(raider.posY - p.posY) < 3.0) {
                     fighting = true
                     stallKey = ""
+                    fightTarget = raider.name
                     Navigator.stop()
                     DebugLog.event("bedwars: fighting ${raider.name} at ${"%.1f".format(rd)} (defending)")
                     fight(rd)
@@ -540,6 +546,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (!fighting) {
                 fighting = true
                 stallKey = ""
+                fightTarget = enemy.name
                 Navigator.stop()
                 DebugLog.event("bedwars: fighting ${enemy.name} at ${"%.1f".format(enemyDist)}")
             }
@@ -1361,7 +1368,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val bed = targetBed
         if (step != Step.TO_BED || bed == null) return 64
         val need = Navigator.estimateBlocks(bed)
-        val want = if (need < 0) 128 else (need + 12).coerceIn(64, 192)
+        // (a bridge that's already there needs few: don't stand at the generator for 20 s for 64 blocks we won't use)
+        val want = if (need < 0) 128 else (need + 16).coerceIn(32, 192)
         DebugLog.event("bedwars: the route to $bed needs about $need blocks, want $want")
         return want
     }
@@ -2208,6 +2216,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var wallSince = 0L
     private var wallLogged: BlockPos? = null
     private var stallKey = ""
+    private var fightTarget = ""
     private var stallSince = 0L
     /** Players we can't get at right now (behind a wall): no fights with them until then. */
     private val unreachable = HashMap<String, Long>()
