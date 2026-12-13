@@ -1230,7 +1230,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         // sneak right at their bed (breaking the defence): the name tag can't be seen through blocks
         val nearEnemy = opponent()?.let { it.getDistanceToEntity(mc.thePlayer) < 10f } ?: false
-        val sneakNow = Navigator.distTo(bed) < 6 && !nearEnemy
+        val sneakNow = false // crouch only while digging the defence (breakBed), not walking / fighting
         if (sneakNow != Navigator.stealth) {
             Navigator.stealth = sneakNow
             if (sneakNow) DebugLog.event("bedwars: at their bed, crouching (name tag hidden)")
@@ -1295,7 +1295,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             if (back != null && Navigator.distTo(back) > 0.8) {
                 Navigator.goTo(back, 0.8, false)
                 Navigator.tick()
-            } else { Navigator.stop(); Movement.clearAll(); Movement.startSneaking() } // wait there, crouched
+            } else { Navigator.stop(); Movement.clearAll() } // wait there
             return true
         }
         if (obstacle == null || BwWorld.isBed(obstacle) || tntBed == bed || !BwWorld.has("tnt")) return false
@@ -2075,6 +2075,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             return
         }
         if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
+        Movement.stopSneaking() // no crouching in a fight (that was left on from digging at their bed)
         Mouse.startTracking()
         // click only when they're about in reach (swinging at someone 5 blocks away just looks silly)
         if (dist <= 3.6f) Mouse.startLeftAC() else Mouse.stopLeftAC()
