@@ -11,6 +11,7 @@ import best.spaghetcodes.bbwar.bot.features.MeleeBrain
 import best.spaghetcodes.bbwar.bot.player.Combat
 import best.spaghetcodes.bbwar.utils.RandomUtils
 import best.spaghetcodes.bbwar.utils.TimeUtils
+import best.spaghetcodes.bbwar.utils.WorldUtils
 import best.spaghetcodes.bbwar.bot.Session
 import best.spaghetcodes.bbwar.bot.bedwars.BwWorld
 import best.spaghetcodes.bbwar.bot.bedwars.Navigator
@@ -1859,6 +1860,38 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     }
 
     private var climbLogged = false
+    private var sumoMode = false
+
+    /** The Sumo bot's movement (its edge play), for fights next to the void. */
+    private fun sumoMove(dist: Float) {
+        val me = mc.thePlayer
+        Movement.stopBackward()
+        if (!me.isSprinting) Movement.startSprinting()
+        val clear = dist <= 3f || combo >= 2
+        if (!clear && !tapping) {
+            // strafe toward the side with more ground under it
+            val le = WorldUtils.distanceToLeftEdge(me)
+            val re = WorldUtils.distanceToRightEdge(me)
+            if (abs(le - re) > 1) {
+                Combat.stopRandomStrafe()
+                if (le < re) { Movement.stopLeft(); Movement.startRight() } else { Movement.stopRight(); Movement.startLeft() }
+            } else Combat.startRandomStrafe(900, 1400)
+        }
+        if (clear) { Combat.stopRandomStrafe(); Movement.clearLeftRight() }
+        if (dist < 1.2f) Movement.stopForward() else if (!tapping) Movement.startForward()
+        // jump only with plenty of ground around (a combo going, them a bit away)
+        if (combo >= 3 && dist >= 3.2f && me.onGround && !(WorldUtils.airInBack(me, 5f) || WorldUtils.airOnLeft(me, 5f) ||
+                WorldUtils.airOnRight(me, 5f)) && !WorldUtils.airInFront(me, 3f)) Movement.singleJump(RandomUtils.randomIntInRange(100, 150))
+        // don't walk off the front
+        if (WorldUtils.airInFront(me, 2f) && me.onGround) Movement.startSneaking() else Movement.stopSneaking()
+        // void behind us: push forward (into them), no strafing
+        if (WorldUtils.airInBack(me, 2.5f) && me.onGround) {
+            Combat.stopRandomStrafe()
+            Movement.startForward()
+            Movement.clearLeftRight()
+        }
+    }
+
     private fun fight(dist: Float) {
         val now = System.currentTimeMillis()
         if (now < eatingUntil) return // eating: hold still-ish, don't swap items
@@ -1897,6 +1930,19 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             }
         }
         climbLogged = false
+        // near the void (us or them) and not on a 1-wide bridge: fight like the Sumo bot - keep away from our
+        // edges, never back toward the void, sneak at an edge ahead, w-tap, push them toward theirs
+        if (enemy0 != null && !onBridge(enemy0) && mc.thePlayer.onGround) {
+            val me = mc.thePlayer
+            val meEdgy = WorldUtils.airInBack(me, 3f) || WorldUtils.airOnLeft(me, 3f) || WorldUtils.airOnRight(me, 3f) || WorldUtils.airInFront(me, 2f)
+            val themEdgy = WorldUtils.airInBack(enemy0, 3f) || WorldUtils.airOnLeft(enemy0, 3f) || WorldUtils.airOnRight(enemy0, 3f)
+            if (meEdgy || themEdgy) {
+                if (!sumoMode) { sumoMode = true; DebugLog.event("bedwars: fighting ${enemy0.name} by the void, sumo style") }
+                sumoMove(dist)
+                return
+            }
+        }
+        if (sumoMode) { sumoMode = false; Combat.stopRandomStrafe() }
         if (enemy0 != null && onBridge(enemy0)) {
             bridgeFight(enemy0, dist)
             return
@@ -2092,6 +2138,13 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     /** We hit them: w-tap most hits (varied), sometimes an s-tap, sometimes nothing. */
     override fun onAttack() {
         if (!fighting) return
+        if (sumoMode && !tapping) {
+            val t = if (RandomUtils.randomBool()) 50 else 100
+            Combat.wTap(t)
+            tapping = true
+            TimeUtils.setTimeout(fun () { tapping = false }, t)
+            return
+        }
         val r = RandomUtils.randomDoubleInRange(0.0, 1.0)
         if (r < MeleeBrain.wTapChance) {
             val t = RandomUtils.randomIntInRange(65, 150)
@@ -2113,6 +2166,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private fun stopFight() {
         if (!fighting) return
         fighting = false
+        if (sumoMode) { sumoMode = false; Combat.stopRandomStrafe() }
         Mouse.stopLeftAC()
         Mouse.stopTracking()
         Movement.clearAll()
