@@ -142,10 +142,14 @@ object Navigator {
         // commit to the route: only plan again when it's used up, or now and then (15 s) in case the world
         // changed (new chunks loaded, someone broke our bridge). Re-planning all the time makes it waver.
         if (path.isEmpty() || idx >= path.size - 1 || (now - plannedAt > 15000 && !bridging)) {
+            // nothing found last time: don't search again every single tick (it found nothing 857 times in a
+            // row once) - wait a second and a half between tries
+            if (path.size < 2 && now - plannedAt < 1500) { Movement.stopForward(); return if (!bridge || BwWorld.blockCount() == 0) Status.NO_BLOCKS else Status.MOVING }
             plan(f, t)
             if (path.size < 2) {
                 Movement.stopForward()
-                return Status.MOVING // nothing found (yet): the stuck timer decides
+                // can't get anywhere from here (and can't bridge): say so, the caller decides
+                return if (!bridge || BwWorld.blockCount() == 0) Status.NO_BLOCKS else Status.MOVING
             }
         }
 
@@ -902,7 +906,7 @@ object Navigator {
                     }
                 }
                 if (to == null) continue
-                if (avoid.containsKey(to.toLong())) continue
+                if (avoid.containsKey(to.toLong()) && to.distanceSq(start) > 2.0 * 2.0) continue
                 val g = cur.g + cost + turn + (if (!bridged && cost < 4.0 && atEdge(to)) 1.5 else 0.0) // keep to the middle, away from drops
                 val key = to.toLong()
                 if (g < (best[key] ?: Double.MAX_VALUE)) {

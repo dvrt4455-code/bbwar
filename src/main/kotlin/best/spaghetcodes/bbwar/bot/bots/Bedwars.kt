@@ -802,11 +802,48 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             BwHuman.idle(safeAround())
             return
         }
-        Navigator.goTo(g, 0.9, false)
-        if (Navigator.tick() == Navigator.Status.ARRIVED) {
+        // far from it (off on another island): bridge back if we have blocks
+        val far = mc.thePlayer.getDistanceSq(g) > 20.0 * 20.0
+        Navigator.goTo(g, 0.9, far && BwWorld.blockCount() > 0)
+        val st = Navigator.tick()
+        if (st == Navigator.Status.ARRIVED) {
             // stay ON it (no wandering off): face the middle, where enemies come from
             lookAtMid(2f)
+            strandedSince = 0L
+        } else if (far && (st == Navigator.Status.NO_BLOCKS || st == Navigator.Status.STUCK)) {
+            // stranded on another island with no way back (no blocks): with our bed still up, the quickest way
+            // home is the void (we respawn at base in 5 s)
+            val now2 = System.currentTimeMillis()
+            if (strandedSince == 0L) strandedSince = now2
+            if (now2 - strandedSince > 4000 && !ownBedGone && BwWorld.blockCount() < 4) voidHome()
+        } else strandedSince = 0L
+    }
+    private var strandedSince = 0L
+    private var voidingUntil = 0L
+    private var voidLogged = 0L
+
+    /** Walk off the nearest edge into the void (respawns us at home - only with our bed up). */
+    private fun voidHome() {
+        val p = mc.thePlayer
+        val now = System.currentTimeMillis()
+        if (now - voidLogged > 5000) { voidLogged = now; DebugLog.event("bedwars: stranded with no blocks, jumping into the void to respawn at home") }
+        voidingUntil = now + 8000 // no clutching this one
+        Navigator.stop()
+        for (k in 0 until 16) {
+            val a = k * 22.5f
+            val r = Math.toRadians(a.toDouble())
+            val ok = (1..4).any { d ->
+                val b = BlockPos(p.posX - Math.sin(r) * d, p.posY - 0.5, p.posZ + Math.cos(r) * d)
+                (0..10).none { BwWorld.solid(b.down(it)) }
+            }
+            if (ok) {
+                BwAim.turnTo(a, 10f, 20f)
+                Movement.stopSneaking(); Movement.startForward()
+                return
+            }
         }
+        // no edge close by: walk on in any direction until there is one
+        Movement.stopSneaking(); Movement.startForward()
     }
 
     private fun resources(): Int = BwWorld.count("ingotIron") + BwWorld.count("ingotGold")
@@ -1231,6 +1268,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val e = opponent()
         if (e != null && p.getDistanceToEntity(e) < 12f) return false
         if (Navigator.isBridging()) return false
+        // gens sit on their own islands: only with blocks to get there and back
+        if (BwWorld.blockCount() < 32) return false
         val now = System.currentTimeMillis()
         // gems lying close by
         val here = Vec3(p.posX, p.posY, p.posZ)
@@ -2455,6 +2494,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
      * clutching. Works against the block we were just standing on while it's still in reach.
      */
     private fun clutch(): Boolean {
+        if (System.currentTimeMillis() < voidingUntil) return false // going into the void on purpose
         val p = mc.thePlayer
         val f = BwWorld.feet()
         if (p.onGround && BwWorld.solid(f.down())) {
