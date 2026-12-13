@@ -264,6 +264,14 @@ object Navigator {
         // ---- something in the way (changed since we planned)
         if (!passable(next) || !passable(next.up())) {
             val block = if (!passable(next.up())) next.up() else next
+            val canStepUp = BwWorld.solid(next) && passable(next.up()) && passable(next.up(2)) && passable(f.up(2))
+            if (lastBlockedAt != next.toLong() || (canStepUp && now - lastBlockedReplan > 3000)) {
+                // try a way over / round it first (once): mining is the last resort
+                lastBlockedReplan = now
+                lastBlockedAt = next.toLong()
+                plan(f, t)
+                return Status.MOVING
+            }
             if (BwWorld.solid(block) && canBreak(block)) {
                 Movement.stopForward()
                 BwActions.mine(block)
@@ -470,6 +478,8 @@ object Navigator {
     private var placedCount = 0
 
     private var pillarLogAt = 0L
+    private var lastBlockedReplan = 0L
+    private var lastBlockedAt = 0L
     private val stuckSpots = ArrayList<Pair<BlockPos, Long>>()
     private var backOutUntil = 0L
     /** Sneak while walking (close to an enemy bed: name tag hidden). */
@@ -826,7 +836,8 @@ object Navigator {
             // we're already building: building up far away just wastes time and gets us knocked off
             val nearT = (cur.pos.x - t.x) * (cur.pos.x - t.x) + (cur.pos.z - t.z) * (cur.pos.z - t.z) <= 10 * 10
             val realBase = BwWorld.solid(cur.pos.down()) || cur.parent?.pos == cur.pos.down()
-            if (bridge && nearT && realBase && cur.pos.y < t.y + 3 && passable(cur.pos.up(2)) && passable(cur.pos.up(3))) {
+            val wallNext = DIRS.any { !passable(cur.pos.offset(it)) }
+            if (bridge && (nearT || wallNext) && realBase && cur.pos.y < t.y + 3 && passable(cur.pos.up(2)) && passable(cur.pos.up(3))) {
                 val up = cur.pos.up()
                 val key = up.toLong()
                 val g = cur.g + 3.5
@@ -883,8 +894,10 @@ object Navigator {
                     // blocked: only through blocks we're allowed to break (placed by players)
                     val lo = if (!passable(n)) n else null
                     val hi = if (!passable(n.up())) n.up() else null
+                    // (a last resort: stepping up, building up over it or going round is cheaper - breaking
+                    // other people's bridges just to walk through was silly)
                     if ((lo == null || canBreak(lo)) && (hi == null || canBreak(hi))) {
-                        to = n; cost = 5.0
+                        to = n; cost = if (lo != null && hi != null) 14.0 else 10.0
                     }
                 }
                 if (to == null) continue
