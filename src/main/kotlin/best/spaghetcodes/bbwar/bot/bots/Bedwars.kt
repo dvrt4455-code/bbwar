@@ -191,7 +191,16 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         ChatUtils.info("Bed Wars: eliminated, queueing the next game")
         DebugLog.event("bedwars: eliminated ($why), queueing the next game now")
         inGame = false
-        quickRequeue = true
+        // queue the next game ourselves, right now: type the command (the paper right-click doesn't work), and
+        // again every 4 s while we're still in this game's world (a command that got lost / ignored)
+        selfQueued = true
+        val world = mc.theWorld
+        for (k in 0..2) TimeUtils.setTimeout(fun () {
+            if (inGame) return // a new game already started
+            if (k > 0 && mc.theWorld !== world) return // we've left this game already
+            DebugLog.event("bedwars: queueing (${queueCommand})${if (k > 0) " again" else ""}")
+            ChatUtils.sendAsPlayer(queueCommand)
+        }, 250 + k * 4000)
         endGameNow()
     }
 
@@ -396,13 +405,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             } else if ((0..8).any { p.inventory.getStackInSlot(it)?.item == net.minecraft.init.Items.paper }) {
                 // the spectator hotbar after a FINAL death has "Play Again" paper (a normal respawn wait doesn't):
                 // type the queue command right away (again every 4 s while the paper's still there)
-                val nowP = System.currentTimeMillis()
-                if (nowP - lastPaperQueue > 4000) {
-                    lastPaperQueue = nowP
-                    DebugLog.event("bedwars: Play Again paper in the hotbar, /play bedwars_four_four")
-                    if (inGame) { countResult(false, "eliminated"); inGame = false }
-                    mc.thePlayer.sendChatMessage("/play bedwars_four_four")
-                }
+                eliminated("Play Again paper in the hotbar")
             } else {
                 // died with no bed (we know from chat / the bed check / the scoreboard): that's it, queue now
                 // (only if the bed was gone BEFORE we died: broken while we wait to respawn, we still respawn)
