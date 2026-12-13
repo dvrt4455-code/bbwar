@@ -64,6 +64,17 @@ object BwScoreboard {
     /** The colour code in a mob's name tag (Dream Defenders / Bedbugs are named in their team's colour). */
     fun nameCode(s: String): Char? = firstColour(s)
 
+    /** The sidebar shows Bed Wars team lines ("R Red: ✔" ...): we're in a game, not a lobby. */
+    fun hasTeamLines(): Boolean {
+        val world = mc.theWorld ?: return false
+        val sb = world.scoreboard ?: return false
+        val obj = sb.getObjectiveInDisplaySlot(1) ?: return false
+        return sb.getSortedScores(obj).any { score ->
+            val raw = ScorePlayerTeam.formatPlayerName(sb.getPlayersTeam(score.playerName), score.playerName)
+            LINE.find(strip(raw).trim()) != null
+        }
+    }
+
     fun reset() { teams = emptyMap(); logged.clear(); votes.clear() }
 
     /** The team colour code of a player (from their name tag's team prefix). */

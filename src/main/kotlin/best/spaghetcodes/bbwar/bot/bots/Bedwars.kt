@@ -189,6 +189,24 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     override fun isGameEndMessage(text: String): Boolean = text.contains("1st Killer") || text.contains("Reward Summary")
 
+    private var gameWorld: net.minecraft.world.World? = null
+    private var lobbySince = 0L
+
+    /**
+     * Sent out of the game without us noticing (game over we missed, AFK kick, final death we missed): a new
+     * world with no team lines on the sidebar (a lobby: compass in the hotbar). Queue the next game.
+     */
+    private fun leftTheGame(): Boolean {
+        val gw = gameWorld ?: return false
+        if (mc.theWorld === gw) { lobbySince = 0L; return false }
+        if (BwScoreboard.hasTeamLines()) { lobbySince = 0L; return false }
+        val now = System.currentTimeMillis()
+        if (lobbySince == 0L) { lobbySince = now; return true }
+        if (now - lobbySince < 3000) { Movement.clearAll(); return true } // give the sidebar a moment to show up
+        eliminated("in a lobby now (left the game's world)")
+        return true
+    }
+
     private fun eliminated(why: String) {
         if (!inGame) return
         countResult(false, "eliminated")
@@ -266,12 +284,15 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         seenBeds.clear()
         goneBeds.clear()
         BwScoreboard.reset()
+        gameWorld = mc.theWorld
+        lobbySince = 0L
         resultCounted = false
         ownBedGoneAt = 0L
         bedDeaths.clear()
         badTossDirs.clear(); lastTossAt = 0L; tossPauseUntil = 0L
         trail.clear()
         huntBase = 0
+        huntVisited.clear()
         repositionTo = null
         targetBed = null
         generator = null
@@ -390,6 +411,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         forceOpponent(findOpponent())
         // the sidebar: which teams still have a bed; and whose bed is whose (their players hang around it)
         BwScoreboard.update()
+        if (leftTheGame()) return
         BwActions.checkGhosts()
         sortOwners()
         if (p.onGround && BwWorld.solid(BwWorld.feet().down())) {
@@ -1740,10 +1762,21 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             val finals = enemyBases.filter { BwScoreboard.bedTeam(it) in bedless }
             val live = enemyBases.filter { val c = BwScoreboard.bedTeam(it); c == null || BwScoreboard.teams[c]?.state != BwScoreboard.State.OUT }
             val pool = if (finals.isNotEmpty()) finals else if (live.isNotEmpty()) live else enemyBases
-            val base = pool[huntBase % pool.size]
+            // nobody where we looked: try the other bases and the diamond/emerald generators (the middle) too,
+            // nearest first, never the one we just checked (stood 100 s at an empty base once, AFK-kicked)
+            val now = System.currentTimeMillis()
+            val gens = gemGens.keys.map { BlockPos.fromLong(it) }
+            var spots = (pool + enemyBases + gens).distinct().filter { (huntVisited[it.toLong()] ?: 0L) < now }
+            if (spots.isEmpty()) { huntVisited.clear(); spots = (pool + enemyBases + gens).distinct() }
+            val base = if (pool.any { it in spots }) pool.filter { it in spots }.minByOrNull { Navigator.distTo(it) }!!
+                else spots.minByOrNull { Navigator.distTo(it) }!!
             Navigator.goTo(base, 4.0, true)
             when (Navigator.tick()) {
-                Navigator.Status.ARRIVED, Navigator.Status.STUCK -> huntBase++
+                Navigator.Status.ARRIVED, Navigator.Status.STUCK -> {
+                    huntVisited[base.toLong()] = now + 45000
+                    DebugLog.event("bedwars: nobody at $base, looking somewhere else")
+                    huntBase++
+                }
                 Navigator.Status.NO_BLOCKS -> go(Step.HOME)
                 else -> {}
             }
@@ -1764,6 +1797,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (Navigator.tick() == Navigator.Status.NO_BLOCKS) go(Step.HOME)
     }
 
+    private val huntVisited = HashMap<Long, Long>()
     private var chasing = false
     private var guardHoldUntil = 0L
     private var guarding = false
