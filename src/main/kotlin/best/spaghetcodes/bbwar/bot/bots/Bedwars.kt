@@ -113,7 +113,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             else -> "/play bedwars_four_four"
         }
 
-    private enum class Step { IDLE, FIND_GEN, SCAN, COLLECT, TO_SHOP, SHOPPING, SORT, TO_BED, BREAK_BED, HUNT, HOME, DEAD }
+    private enum class Step { IDLE, FIND_GEN, SCAN, COLLECT, TO_SHOP, SHOPPING, SORT, TO_BED, BREAK_BED, HUNT, HOME, DEAD, GEMS }
 
     private var step = Step.IDLE
     private var inGame = false
@@ -535,7 +535,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             Movement.clearAll()
         }
 
+        // diamonds / emeralds (Bed Wars xp): grab them whenever they're about
+        if (gemTrip()) return
+
         when (step) {
+            Step.GEMS -> gems()
             Step.FIND_GEN -> findGenerator()
             Step.SCAN -> {
                 scan?.step()
@@ -1029,6 +1033,105 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var moreBlocksTrips = 0
     private var tntWait = 0
     private var lastPaperQueue = 0L
+
+    // ------------------------------------------------------------------ diamonds & emeralds
+    /** Diamond / emerald generators, found by their floating "Diamond" / "Emerald" name tags. */
+    private val gemGens = HashMap<Long, Boolean>() // pos -> is emerald
+    private val gemVisited = HashMap<Long, Long>()
+    private var gemScanAt = 0L
+    private var gemTarget: BlockPos? = null
+    private var gemItem: net.minecraft.entity.item.EntityItem? = null
+    private var gemReturn = Step.COLLECT
+    private var gemStart = 0L
+
+    private fun scanGemGens() {
+        val now = System.currentTimeMillis()
+        if (now - gemScanAt < 2000) return
+        gemScanAt = now
+        for (e in mc.theWorld.loadedEntityList) {
+            if (e !is net.minecraft.entity.item.EntityArmorStand || !e.hasCustomName()) continue
+            val n = ChatUtils.removeFormatting(e.customNameTag)
+            val em = n.contains("Emerald", true)
+            if (!em && !n.contains("Diamond", true)) continue
+            // the generator's top block is a few blocks under its name tag
+            var b = BlockPos(e.posX, e.posY, e.posZ)
+            for (k in 0..6) { if (BwWorld.solid(b.down())) break; b = b.down() }
+            if (!BwWorld.solid(b.down())) continue
+            if (gemGens.keys.none { BlockPos.fromLong(it).distanceSq(b) < 16.0 }) {
+                gemGens[b.toLong()] = em
+                DebugLog.event("bedwars: ${if (em) "emerald" else "diamond"} generator at $b")
+            }
+        }
+    }
+
+    /**
+     * Start a quick detour for diamonds / emeralds: ones lying within ~35 blocks (any generator, or dropped), or -
+     * from home - the nearest diamond generator now and then. Not mid-fight, not with an enemy close, not while
+     * breaking a bed / shopping / dead / defending.
+     */
+    private fun gemTrip(): Boolean {
+        if (step == Step.GEMS) return false
+        if (step !in setOf(Step.COLLECT, Step.TO_BED, Step.HUNT, Step.HOME)) return false
+        if (fighting || chasing || retreating || towering) return false
+        val p = mc.thePlayer
+        scanGemGens()
+        val e = opponent()
+        if (e != null && p.getDistanceToEntity(e) < 12f) return false
+        if (Navigator.isBridging()) return false
+        val now = System.currentTimeMillis()
+        // gems lying close by
+        val here = Vec3(p.posX, p.posY, p.posZ)
+        val item = BwWorld.nearestItem("emerald", here, 35.0) ?: BwWorld.nearestItem("diamond", here, 35.0)
+        if (item != null && abs(item.posY - p.posY) < 12) {
+            startGems(BlockPos(item.posX, item.posY, item.posZ), item, "${item.entityItem.displayName} lying ${"%.0f".format(p.getDistanceToEntity(item))} blocks away")
+            return true
+        }
+        // from home: the nearest diamond generator every ~70 s (they pile up there)
+        if (step == Step.COLLECT) {
+            val home = spawn ?: return false
+            val gen = gemGens.keys.map { BlockPos.fromLong(it) }.filter { it.distanceSq(home) < 55.0 * 55.0 }
+                .filter { now - (gemVisited[it.toLong()] ?: 0L) > 70000 }.minByOrNull { it.distanceSq(home) } ?: return false
+            gemVisited[gen.toLong()] = now
+            startGems(gen, null, "diamond generator run")
+            return true
+        }
+        return false
+    }
+
+    private fun startGems(at: BlockPos, item: net.minecraft.entity.item.EntityItem?, why: String) {
+        gemReturn = if (step == Step.GEMS) gemReturn else step
+        gemTarget = at
+        gemItem = item
+        gemStart = System.currentTimeMillis()
+        DebugLog.event("bedwars: getting gems ($why)")
+        go(Step.GEMS)
+    }
+
+    private fun gems() {
+        val t = gemTarget ?: run { go(gemReturn); return }
+        val now = System.currentTimeMillis()
+        val it0 = gemItem
+        val p = mc.thePlayer
+        // picked up / gone, or taking too long: back to what we were doing
+        val itemGone = it0 != null && (it0.isDead || !mc.theWorld.loadedEntityList.contains(it0))
+        val atGen = it0 == null && Navigator.distTo(t) < 1.2
+        if (itemGone || now - gemStart > 25000) {
+            // more lying around right here? get those too
+            val more = BwWorld.nearestItem("emerald", Vec3(p.posX, p.posY, p.posZ), 6.0) ?: BwWorld.nearestItem("diamond", Vec3(p.posX, p.posY, p.posZ), 6.0)
+            if (more != null && now - gemStart < 25000) { gemItem = more; gemTarget = BlockPos(more.posX, more.posY, more.posZ); return }
+            Navigator.stop(); go(gemReturn); return
+        }
+        if (atGen) {
+            // on the generator: wait for what's there to be picked up (a few seconds), then go
+            Movement.clearAll()
+            if (now - gemStart > 6000 || BwWorld.nearestItem("diamond", Vec3(p.posX, p.posY, p.posZ), 2.5) == null &&
+                BwWorld.nearestItem("emerald", Vec3(p.posX, p.posY, p.posZ), 2.5) == null) { Navigator.stop(); go(gemReturn) }
+            return
+        }
+        Navigator.goTo(t, 0.6, true)
+        val st = Navigator.tick()
+        if (st == Navigator.Status.STUCK || st == Navigator.Status.NO_BLOCKS) { Navigator.stop(); go(gemReturn) }
+    }
     private var lastHotbarCheck = 0L
     private var sortThenCollect = false
     private var tntWaitLog = 0L
