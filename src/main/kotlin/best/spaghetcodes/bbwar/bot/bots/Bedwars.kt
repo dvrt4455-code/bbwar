@@ -268,6 +268,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         BwScoreboard.reset()
         resultCounted = false
         ownBedGoneAt = 0L
+        bedDeaths.clear()
         trail.clear()
         huntBase = 0
         repositionTo = null
@@ -405,6 +406,13 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 Shop.abort()
                 Movement.clearAll()
                 DebugLog.event("bedwars: died")
+                val tb = targetBed
+                val lg = lastGround
+                if (tb != null && lg != null && lg.distanceSq(tb) < 50.0 * 50.0) {
+                    val n = (bedDeaths[tb] ?: 0) + 1
+                    bedDeaths[tb] = n
+                    if (n >= 2) DebugLog.event("bedwars: died $n times going for the bed at $tb, trying another bed next")
+                }
                 Shop.resetSkips() // tools dropped a tier
             } else if ((0..8).any { p.inventory.getStackInSlot(it)?.item == net.minecraft.init.Items.paper }) {
                 // the spectator hotbar after a FINAL death has "Play Again" paper (a normal respawn wait doesn't):
@@ -461,6 +469,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 val rd = p.getDistanceToEntity(raider)
                 if (rd < 6f && abs(raider.posY - p.posY) < 3.0) {
                     fighting = true
+                    stallKey = ""
                     Navigator.stop()
                     DebugLog.event("bedwars: fighting ${raider.name} at ${"%.1f".format(rd)} (defending)")
                     fight(rd)
@@ -530,6 +539,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (DuckDueller.config?.bedwarsFight != false && enemy != null && enemyDist < 6f && reachable && step != Step.SHOPPING && step != Step.SORT) {
             if (!fighting) {
                 fighting = true
+                stallKey = ""
                 Navigator.stop()
                 DebugLog.event("bedwars: fighting ${enemy.name} at ${"%.1f".format(enemyDist)}")
             }
@@ -1227,6 +1237,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         return reach <= 4.5 // close: this is all we do this tick (further off, carry on while turning onto it)
     }
     private var ownBedGoneAt = 0L
+    /** How often we died on the way to (or at) each enemy bed: after two, another bed is the better bet. */
+    private val bedDeaths = HashMap<BlockPos, Int>()
 
     // ------------------------------------------------------------------ diamonds & emeralds
     /** Diamond / emerald generators, found by their floating "Diamond" / "Emerald" name tags. */
@@ -1391,7 +1403,8 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val s = spawn
         for (b in enemyBeds) if (BwScoreboard.bedGone(b)) goneBeds.add(b) // the sidebar says it's broken
         enemyBeds.removeAll { it in goneBeds }
-        targetBed = if (s != null) enemyBeds.minByOrNull { Navigator.distTo(it) } else enemyBeds.firstOrNull()
+        // nearest, but a bed we keep dying at counts as much further away (someone's guarding that side)
+        targetBed = if (s != null) enemyBeds.minByOrNull { Navigator.distTo(it) + 70.0 * ((bedDeaths[it] ?: 0) / 2) } else enemyBeds.firstOrNull()
         return if (targetBed != null) Step.TO_BED else Step.HUNT
     }
 
@@ -2545,8 +2558,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         }
         val g = lastGround ?: return false
         // (25 ticks: a jump that comes up short spends ~10 ticks going up before it falls)
-        if (p.ticksExisted - lastGroundTick > 30) return false
-        if (BwWorld.eyes().distanceTo(BwWorld.center(g)) > 5.0 || p.posY < g.y - 4) return false // out of reach
+        if (p.ticksExisted - lastGroundTick > 60) return false
+        if (BwWorld.eyes().distanceTo(BwWorld.center(g)) > 5.0 || p.posY < g.y - 4) {
+            // knocked out of reach of where we stood: anything solid in reach we can put a block against,
+            // under us or between us and the island; else steer back through the air toward the ground
+            return clutchAnywhere(g)
+        }
         if (!clutching) {
             clutching = true
             DebugLog.event("bedwars: fell off, clutching")
@@ -2566,6 +2583,48 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         Movement.clearLeftRight()
         if (off < 50f) Movement.startForward() else Movement.stopForward()
         // (one aim target only: two fighting each other whipped the camera about)
+        return true
+    }
+
+    /** Thrown off (a hit, a fireball): place against any solid block in reach, or air-steer back toward [g]. */
+    private fun clutchAnywhere(g: BlockPos): Boolean {
+        val p = mc.thePlayer
+        val f = BwWorld.feet()
+        val eyes = BwWorld.eyes()
+        if (p.posY < g.y - 12) return false // gone
+        if (!clutching) { clutching = true; DebugLog.event("bedwars: knocked off, trying to get back") }
+        var best: Pair<BlockPos, EnumFacing>? = null
+        var bestScore = Double.MAX_VALUE
+        for (dx in -4..4) for (dy in -4..1) for (dz in -4..4) {
+            val b = f.add(dx, dy, dz)
+            if (!BwWorld.solid(b)) continue
+            for (face in EnumFacing.values()) {
+                if (face == EnumFacing.DOWN) continue
+                val spot = b.offset(face)
+                if (BwWorld.solid(spot) || spot.y > f.y) continue // the new block has to end up below our feet
+                val hit = net.minecraft.util.Vec3(b.x + 0.5 + face.frontOffsetX * 0.5, b.y + 0.5 + face.frontOffsetY * 0.5, b.z + 0.5 + face.frontOffsetZ * 0.5)
+                if (eyes.distanceTo(hit) > 4.4) continue
+                // best: straight under us, and close to where we'll be next
+                val sx = spot.x + 0.5 - (p.posX + p.motionX * 3)
+                val sz = spot.z + 0.5 - (p.posZ + p.motionZ * 3)
+                val score = sx * sx + sz * sz + (f.y - 1 - spot.y).let { it * it * 0.5 }
+                if (score < bestScore) { bestScore = score; best = Pair(b, face) }
+            }
+        }
+        Movement.stopSprinting(); Movement.stopBackward(); Movement.clearLeftRight()
+        val bf = best
+        if (bf != null) {
+            BwWorld.holdBlocks()
+            val (b, face) = bf
+            val hit = net.minecraft.util.Vec3(b.x + 0.5 + face.frontOffsetX * 0.5, b.y + 0.5 + face.frontOffsetY * 0.5, b.z + 0.5 + face.frontOffsetZ * 0.5)
+            if (BwActions.clickFace(b, face)) return true
+            BwAim.lookAt(hit, 60f)
+            Movement.stopForward()
+            return true
+        }
+        // nothing in reach: face the ground we came from and hold forward (air control brings a bit back)
+        val off = BwAim.lookAt(net.minecraft.util.Vec3(g.x + 0.5, p.posY + p.eyeHeight - 0.3, g.z + 0.5), 60f)
+        if (off < 60f) Movement.startForward() else Movement.stopForward()
         return true
     }
 

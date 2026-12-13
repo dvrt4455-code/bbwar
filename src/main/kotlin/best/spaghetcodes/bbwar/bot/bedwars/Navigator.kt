@@ -539,6 +539,11 @@ object Navigator {
         val hz = d.frontOffsetZ + (diag?.frontOffsetZ ?: 0)
         val heading = Pair(hx, hz)
         val now = System.currentTimeMillis()
+        if (heading != lastHeading && !p.onGround) {
+            // don't start a bridge in mid-air (off a step-up jump): land first, then turn round
+            Movement.stopForward(); Movement.stopBackward(); Movement.clearLeftRight()
+            return Status.MOVING
+        }
         if (heading != lastHeading) {
             lastHeading = heading
             bridgeYawOff = RandomUtils.randomDoubleInRange(-1.0, 1.0).toFloat()
