@@ -436,7 +436,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (step == Step.DEAD) {
             DebugLog.event("bedwars: respawned")
             // enough for the whole next rush at once (not three trips to the shop)
-            collectUntilIron = maxOf(DuckDueller.config?.bedwarsRespawnIron ?: 12, ironFor(wantBlocks)).coerceAtMost(64)
+            collectUntilIron = maxOf(DuckDueller.config?.bedwarsRespawnIron ?: 12, ironFor(minOf(wantBlocks, 48))).coerceAtMost(40)
             go(Step.COLLECT)
         }
 
