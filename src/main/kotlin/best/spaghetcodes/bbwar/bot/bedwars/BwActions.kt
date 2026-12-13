@@ -177,9 +177,24 @@ object BwActions {
     }
 
     /** Keep mining this block (call every tick). Returns true once it's gone. */
+    /**
+     * Would breaking this block drop us? It's the block we stand on (or under our feet's edge) and below it is a
+     * long fall. Standing on a bed's defence over the void and digging down is how it died ~10 times in one game.
+     */
+    fun floorWithDropBelow(pos: BlockPos): Boolean {
+        val p = mc.thePlayer ?: return false
+        if (pos.y != BwWorld.feet().y - 1) return false
+        val bb = p.entityBoundingBox
+        val under = pos.x + 1 > bb.minX && pos.x < bb.maxX && pos.z + 1 > bb.minZ && pos.z < bb.maxZ
+        if (!under) return false
+        for (k in 1..3) if (BwWorld.solid(pos.down(k))) return false
+        return true
+    }
+
     fun mine(pos: BlockPos): Boolean {
         val p = mc.thePlayer ?: return true
         if (BwWorld.air(pos) && !BwWorld.isBed(pos)) return true
+        if (floorWithDropBelow(pos)) return false // never dig out our own floor over a drop
         BwWorld.holdToolFor(BwWorld.block(pos))
         val bed = BwWorld.isBed(pos)
         val face = faceToward(pos)

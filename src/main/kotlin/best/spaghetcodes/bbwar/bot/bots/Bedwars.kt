@@ -1194,6 +1194,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             }
             // never saw a bed here: it's probably buried in its defence. Dig the defence around the spot
             val cover = coverAround(bed)
+            if (cover != null && BwActions.floorWithDropBelow(cover)) { nextSide(bed); return }
             if (cover != null && Navigator.distTo(bed) <= 4.5) {
                 BwActions.mine(cover)
                 return
@@ -1238,6 +1239,14 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // dig through whatever covers it (wool, wood, end stone...), then the bed itself
         val obstacle = BwActions.firstObstacle(bed)
         val mineAt = if (obstacle != null && !BwWorld.isBed(obstacle)) obstacle else (obstacle ?: bed)
+        // the way in is through the block we're standing on, with a fall under it: step off it to another
+        // side of the bed instead of digging our own floor out
+        if (BwActions.floorWithDropBelow(mineAt)) {
+            DebugLog.event("bedwars: the way to the bed is through our own floor (drop below), trying another side")
+            Movement.clearAll()
+            nextSide(bed)
+            return
+        }
         if (!BwWorld.isBed(mineAt) && !canBreak(mineAt)) {
             // part of the map (or not theirs): don't hit it, come at the bed from another side
             DebugLog.event("bedwars: ${BwWorld.block(mineAt).localizedName} at $mineAt can't be broken, trying another side")
@@ -1662,6 +1671,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             startEating("an enemy ${"%.1f".format(d)} blocks away")
             return true
         }
+        // right on us (in sword range): running just hands them free hits on our back (that's how most
+        // "ran off to heal" deaths went) - fight on; we eat once a knockback trade gives us a gap
+        if (d < 3.5f && p.health > 3f) return false
         // too close to eat: run off first, eat once there's room
         retreating = true
         retreatStart = now
@@ -1797,7 +1809,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val hp = mc.thePlayer.health
         // eat only with a little room (eating in their face just loses the trade), or when it's that or die
         val eatRoom = true // too close to eat: we run off first (preHeal)
-        if (hp <= eatAt() - 2f && eatRoom && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
+        if (hp <= eatAt() - 2f && eatRoom && dist >= 3.5f && now - lastEat > 6000 && combo == 0 && BwWorld.count("appleGold") > 0 &&
             !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.regeneration)) {
             if (dist >= 7.5f && mc.thePlayer.onGround) startEating("in the fight")
             else {

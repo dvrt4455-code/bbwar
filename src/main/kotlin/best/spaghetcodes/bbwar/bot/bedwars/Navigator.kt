@@ -100,7 +100,20 @@ object Navigator {
         }
         if (now - lastProgressAt > 6000) {
             // remember where we got stuck so the next plan goes another way
-            for (k in idx + 1..minOf(idx + 2, path.size - 1)) avoid[path[k].toLong()] = now + 20000
+            for (k in idx + 1..minOf(idx + 2, path.size - 1)) avoid[path[k].toLong()] = now + 45000
+            // stuck here before: avoid the whole area around this spot (the same plan kept coming back - 136
+            // re-plans in one game), and back out of it first
+            val here = BwWorld.feet()
+            val again = stuckSpots.count { it.second > now - 60000 && it.first.distanceSq(here) < 9.0 }
+            stuckSpots.add(Pair(here, now))
+            stuckSpots.removeAll { it.second < now - 60000 }
+            if (again >= 1) {
+                for (dx in -2..2) for (dy in -1..2) for (dz in -2..2) {
+                    val b = here.add(dx, dy, dz)
+                    if (b != here) avoid[b.toLong()] = now + 60000
+                }
+                backOutUntil = now + 700
+            }
             DebugLog.event("bedwars nav: stuck ${"%.1f".format(dist)} blocks from $t, re-planning around it")
             lastProgressAt = now
             path = emptyList()
@@ -114,6 +127,10 @@ object Navigator {
             BwActions.pillarUp()
             return Status.MOVING
         }
+        if (now < backOutUntil) {
+            Movement.stopForward(); Movement.clearLeftRight(); Movement.startSneaking(); Movement.startBackward()
+            return Status.MOVING
+        } else if (backOutUntil != 0L) { backOutUntil = 0L; Movement.stopBackward(); Movement.stopSneaking() }
         val f = BwWorld.feet()
         // hanging past the edge mid-bridge (our feet are over the next, not yet placed, block): finish placing
         // it, whatever the path-tracking thinks
@@ -453,6 +470,8 @@ object Navigator {
     private var placedCount = 0
 
     private var pillarLogAt = 0L
+    private val stuckSpots = ArrayList<Pair<BlockPos, Long>>()
+    private var backOutUntil = 0L
     /** Sneak while walking (close to an enemy bed: name tag hidden). */
     var stealth = false
     private var bumpSince = 0L
@@ -742,7 +761,7 @@ object Navigator {
     private fun passable(pos: BlockPos): Boolean {
         val b = BwWorld.block(pos)
         val m = b.material
-        return !m.blocksMovement() && m != Material.lava && m != Material.fire
+        return !m.blocksMovement() && m != Material.lava && m != Material.fire && m != Material.web && m != Material.cactus
     }
 
     private fun standable(pos: BlockPos): Boolean = BwWorld.standOn(pos.down()) && passable(pos) && passable(pos.up())
