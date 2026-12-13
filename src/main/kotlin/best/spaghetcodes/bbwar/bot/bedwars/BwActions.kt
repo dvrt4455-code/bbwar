@@ -1,5 +1,6 @@
 package best.spaghetcodes.bbwar.bot.bedwars
 
+import best.spaghetcodes.bbwar.bot.DebugLog
 import best.spaghetcodes.bbwar.DuckDueller
 import net.minecraft.util.BlockPos
 import net.minecraft.util.EnumFacing

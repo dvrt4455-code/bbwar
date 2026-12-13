@@ -130,7 +130,7 @@ object Shop {
     fun sortHotbar(started: Long): Boolean {
         val now = System.currentTimeMillis()
         val p = mc.thePlayer ?: return true
-        if (now - started > 5000 || sortMoves >= 8) return finishSort()
+        if (now - started > 8000 || sortMoves >= 14) return finishSort()
         if (mc.currentScreen !is net.minecraft.client.gui.inventory.GuiInventory) {
             if (mc.currentScreen != null) return false // the shop is still closing
             if (!needsSort(p.inventoryContainer)) return finishSort()
@@ -150,8 +150,16 @@ object Shop {
         if (mc.currentScreen is net.minecraft.client.gui.inventory.GuiInventory) mc.thePlayer.closeScreen()
         sortMoves = 0
         lastSortFrom = -1
+        lastSortTo = -1
+        skipSlots.clear()
         return true
     }
+
+    private var lastSortTo = -1
+    private val skipSlots = HashSet<Int>()
+
+    /** The hotbar isn't laid out right (and could be). */
+    fun hotbarWrong(): Boolean = mc.thePlayer?.let { needsSort(it.inventoryContainer) } ?: false
 
     private fun needsSort(c: net.minecraft.inventory.Container): Boolean {
         for ((slot, kinds) in HOTBAR) {
@@ -192,8 +200,11 @@ object Shop {
                 from = ci; break
             }
             if (from < 0) continue
-            if (from == lastSortFrom) return false // the same move again: it didn't take, stop
+            // the same move as last time: it didn't take - skip this slot, sort the others (don't give up on all)
+            if (from == lastSortFrom && slot == lastSortTo) { skipSlots.add(slot); continue }
+            if (slot in skipSlots) continue
             lastSortFrom = from
+            lastSortTo = slot
             mc.playerController.windowClick(container.windowId, from, slot, 2, mc.thePlayer)
             DebugLog.event("bedwars inventory: moved ${ChatUtils.removeFormatting(container.inventorySlots[shopSlots + 27 + slot].stack?.displayName ?: "?")} to hotbar slot ${slot + 1}")
             return true

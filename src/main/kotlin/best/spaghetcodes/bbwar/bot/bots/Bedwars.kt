@@ -350,8 +350,15 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 DebugLog.event("bedwars: died")
                 Shop.resetSkips() // tools dropped a tier
             } else if ((0..8).any { p.inventory.getStackInSlot(it)?.item == net.minecraft.init.Items.paper }) {
-                // the spectator hotbar after a FINAL death has "Play Again" paper (a normal respawn wait doesn't)
-                eliminated("Play Again paper in the hotbar")
+                // the spectator hotbar after a FINAL death has "Play Again" paper (a normal respawn wait doesn't):
+                // type the queue command right away (again every 4 s while the paper's still there)
+                val nowP = System.currentTimeMillis()
+                if (nowP - lastPaperQueue > 4000) {
+                    lastPaperQueue = nowP
+                    DebugLog.event("bedwars: Play Again paper in the hotbar, /play bedwars_four_four")
+                    if (inGame) { countResult(false, "eliminated"); inGame = false }
+                    mc.thePlayer.sendChatMessage("/play bedwars_four_four")
+                }
             } else {
                 // died with no bed (we know from chat / the bed check / the scoreboard): that's it, queue now
                 val us = BwScoreboard.teams.values.firstOrNull { it.us }
@@ -535,10 +542,18 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                     go(Step.COLLECT)
                 }
             }
-            Step.COLLECT -> collect()
+            Step.COLLECT -> {
+                // at the generator with nobody about and the hotbar in a mess (after dying, pick-ups): fix it
+                val calm = opponent()?.let { it.getDistanceToEntity(p) > 15f } ?: true
+                if (calm && p.onGround && System.currentTimeMillis() - lastHotbarCheck > 15000) {
+                    lastHotbarCheck = System.currentTimeMillis()
+                    if (Shop.hotbarWrong()) { DebugLog.event("bedwars: hotbar out of order, sorting it"); sortThenCollect = true; sortStart = 0L; go(Step.SORT); return }
+                }
+                collect()
+            }
             Step.TO_SHOP -> toShop()
             Step.SHOPPING -> if (Shop.tick()) { sortStart = 0L; go(Step.SORT) }
-            Step.SORT -> if (Shop.sortHotbar(sortStartOrNow())) afterShopping()
+            Step.SORT -> if (Shop.sortHotbar(sortStartOrNow())) { if (sortThenCollect) { sortThenCollect = false; go(Step.COLLECT) } else afterShopping() }
             Step.TO_BED -> toBed()
             Step.BREAK_BED -> breakBed()
             Step.HUNT -> hunt()
@@ -1011,6 +1026,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private var moreBlocksTrips = 0
     private var tntWait = 0
+    private var lastPaperQueue = 0L
+    private var lastHotbarCheck = 0L
+    private var sortThenCollect = false
     private var tntWaitLog = 0L
 
     /**
