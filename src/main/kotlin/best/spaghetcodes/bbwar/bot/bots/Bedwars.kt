@@ -87,7 +87,41 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val own = ownBed
         if (own != null && (block == null || block == Blocks.air) && pos.distanceSq(own) <= 4.5 * 4.5 &&
             mc.theWorld?.getBlockState(pos)?.block != Blocks.air) defenceHitAt = System.currentTimeMillis()
-        if (block != null && block in SHOP_BLOCKS) placed.add(pos.toLong()) else placed.remove(pos.toLong())
+        if (block != null && block in SHOP_BLOCKS) {
+            placed.add(pos.toLong())
+            // who placed it is worked out on the game thread (this is the network thread)
+            pendingOwner.add(pos)
+        } else { placed.remove(pos.toLong()); enemyPlaced.remove(pos.toLong()) }
+    }
+    private val enemyPlaced: MutableSet<Long> = Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    private val pendingOwner = java.util.concurrent.ConcurrentLinkedQueue<BlockPos>()
+
+    /**
+     * Blocks placed since last tick: placed by an enemy? (one of them right there, none of us closer) - those
+     * we may break even next to our own bed (an enemy boxing himself in at our bed).
+     */
+    private fun sortOwners() {
+        val w = mc.theWorld ?: return
+        val me = mc.thePlayer ?: return
+        while (true) {
+            val pos = pendingOwner.poll() ?: break
+            var enemyD = 5.0 * 5.0
+            var oursD = Double.MAX_VALUE
+            for (e in w.playerEntities) {
+                val d = e.getDistanceSq(pos)
+                if (e === me || sameArmorColor(me, e)) { if (d < oursD) oursD = d }
+                else if (armorColor(e) != null && d < enemyD) enemyD = d
+            }
+            if (enemyD < 5.0 * 5.0 && enemyD < oursD) enemyPlaced.add(pos.toLong())
+        }
+    }
+
+    /** Wool in another team's colour (ours is the colour of the wool we buy). */
+    private fun enemyWool(pos: BlockPos): Boolean {
+        val st = mc.theWorld.getBlockState(pos)
+        if (st.block != Blocks.wool) return false
+        val mine = mc.thePlayer.inventory.mainInventory.firstOrNull { it?.item == net.minecraft.item.Item.getItemFromBlock(Blocks.wool) }?.metadata ?: return false
+        return st.block.getMetaFromState(st) != mine
     }
 
     /**
@@ -99,7 +133,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val b = BwWorld.block(pos)
         if (b !in SHOP_BLOCKS) return false
         val own = ownBed ?: generator
-        if (own != null && own.distanceSq(pos) <= 9.0 * 9.0) return false
+        if (own != null && own.distanceSq(pos) <= 9.0 * 9.0) {
+            // our base: our team's defence stays - but what an enemy put down here (boxing himself in at our
+            // bed) gets broken so we can get at him
+            return enemyPlaced.contains(pos.toLong()) || enemyWool(pos)
+        }
         if (placed.contains(pos.toLong())) return true
         val bed = targetBed
         return (bed != null && bed.distanceSq(pos) <= 5.0 * 5.0) || enemyBeds.any { it.distanceSq(pos) <= 5.0 * 5.0 }
@@ -333,6 +371,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         // the sidebar: which teams still have a bed; and whose bed is whose (their players hang around it)
         BwScoreboard.update()
         BwActions.checkGhosts()
+        sortOwners()
         if (p.onGround && BwWorld.solid(BwWorld.feet().down())) {
             val f0 = BwWorld.feet()
             if (trail.isEmpty() || trail.last() != f0) { trail.add(f0); if (trail.size > 60) trail.removeAt(0) }
@@ -2206,6 +2245,25 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                     Mouse.stopLeftAC()
                     BwActions.mine(wb)
                     return
+                }
+                // at our bed: never leave them be - break into their box from any side we can reach
+                val home0 = ownBed
+                if (home0 != null && tgt.getDistanceSq(home0) < 8.0 * 8.0) {
+                    val tp = BlockPos(tgt.posX, tgt.posY, tgt.posZ)
+                    var box: BlockPos? = null
+                    var bd = Double.MAX_VALUE
+                    for (dx in -1..1) for (dy in 0..2) for (dz in -1..1) {
+                        val b = tp.add(dx, dy, dz)
+                        if (!BwWorld.solid(b) || !canBreak(b)) continue
+                        val d = BwWorld.eyes().distanceTo(BwWorld.center(b))
+                        if (d < 4.5 && d < bd) { bd = d; box = b }
+                    }
+                    if (box != null) {
+                        if (wallLogged != box) { wallLogged = box; DebugLog.event("bedwars: ${tgt.name} boxed in at our bed, breaking in at $box") }
+                        Mouse.stopLeftAC()
+                        BwActions.mine(box)
+                        return
+                    }
                 }
                 DebugLog.event("bedwars: can't reach ${tgt.name} (a block in the way), leaving them for now")
                 unreachable[tgt.name] = now + 10000
