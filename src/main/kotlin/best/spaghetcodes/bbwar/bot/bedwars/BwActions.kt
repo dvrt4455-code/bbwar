@@ -260,10 +260,26 @@ object BwActions {
         return true
     }
 
+    /** Blocks we hit for a long time and that never broke: the map's own (the server keeps them) - leave them. */
+    val unbreakable: MutableSet<Long> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Long, Boolean>())
+    private var miningPos: BlockPos? = null
+    private var miningSince = 0L
+
     fun mine(pos: BlockPos): Boolean {
         val p = mc.thePlayer ?: return true
         if (BwWorld.air(pos) && !BwWorld.isBed(pos)) return true
         if (floorWithDropBelow(pos)) return false // never dig out our own floor over a drop
+        if (unbreakable.contains(pos.toLong())) return true
+        // hitting the same block for 8 s and it's still there (even end stone with a wooden pickaxe takes ~4 s):
+        // it's part of the map, the server won't let it break
+        val now = System.currentTimeMillis()
+        if (miningPos != pos) { miningPos = pos; miningSince = now }
+        else if (now - miningSince > 8000 && !BwWorld.isBed(pos)) {
+            unbreakable.add(pos.toLong())
+            miningPos = null
+            DebugLog.event("bedwars: ${BwWorld.block(pos).localizedName} at $pos won't break (map block), leaving it")
+            return true
+        }
         BwWorld.holdToolFor(BwWorld.block(pos))
         val bed = BwWorld.isBed(pos)
         val face = faceToward(pos)

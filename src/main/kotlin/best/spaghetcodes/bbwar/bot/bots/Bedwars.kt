@@ -132,6 +132,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private fun canBreak(pos: BlockPos): Boolean {
         val b = BwWorld.block(pos)
         if (b !in SHOP_BLOCKS) return false
+        if (BwActions.unbreakable.contains(pos.toLong())) return false
         val own = ownBed ?: generator
         if (own != null && own.distanceSq(pos) <= 9.0 * 9.0) {
             // our base: our team's defence stays - but what an enemy put down here (boxing himself in at our
@@ -139,8 +140,11 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             return enemyPlaced.contains(pos.toLong()) || enemyWool(pos)
         }
         if (placed.contains(pos.toLong())) return true
+        // a bed's defence (placed before we could see it): only around and over the bed itself - the island
+        // it stands on (at or under the bed's floor) is the map
+        fun defenceOf(bd: BlockPos) = pos.y >= bd.y && pos.y <= bd.y + 3 && abs(pos.x - bd.x) <= 3 && abs(pos.z - bd.z) <= 3
         val bed = targetBed
-        return (bed != null && bed.distanceSq(pos) <= 5.0 * 5.0) || enemyBeds.any { it.distanceSq(pos) <= 5.0 * 5.0 }
+        return (bed != null && defenceOf(bed)) || enemyBeds.any { defenceOf(it) }
     }
 
     override val queueCommand: String
@@ -1408,6 +1412,13 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 bed = real
                 seenBeds.add(real)
             }
+            // close enough that the whole area is loaded and still no bed block: it's been broken already
+            if (real == null && Navigator.distTo(bed) < 40 && mc.theWorld.isBlockLoaded(bed)) {
+                DebugLog.event("bedwars: no bed at $bed any more (already broken), next target")
+                goneBeds.add(bed)
+                go(nextTarget())
+                return
+            }
         }
         // a bed we SAW that's gone now (someone else broke it): next one. A guess we can't see is NOT gone:
         // it may just be covered by its defence (we find out when we get there and dig)
@@ -1537,6 +1548,15 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                 enemyBeds.remove(bed); enemyBeds.add(real)
                 targetBed = real
                 seenBeds.add(real)
+                return
+            }
+            // no bed block anywhere near (the client knows every block, covered or not): it's already broken -
+            // by us or anyone else. Nothing to dig for.
+            if (real == null && mc.theWorld.isBlockLoaded(bed) && bed !in seenBeds) {
+                DebugLog.event("bedwars: no bed at $bed any more (already broken), next target")
+                goneBeds.add(bed)
+                Movement.clearAll()
+                go(nextTarget())
                 return
             }
             if (bed in seenBeds) {
