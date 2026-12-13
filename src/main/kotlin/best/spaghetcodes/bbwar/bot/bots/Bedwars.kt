@@ -382,7 +382,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
         // knocked off a bridge: clutch before anything else
         if (clutch()) return
-        // carrying diamonds / emeralds away from home and in danger: throw them to a teammate or into the void
+        // carrying diamonds / emeralds away from home: throw them to a teammate or into the void right away
         if (tossGems()) return
         // a fireball coming at us: hit it back (before fights and everything else)
         if (step != Step.SHOPPING && step != Step.SORT && deflectFireball()) return
@@ -1046,9 +1046,9 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var tossAim: Vec3? = null
 
     /**
-     * Dying hands everything we carry to whoever killed us - diamonds and emeralds included. So when we have
-     * some away from home and things look dangerous (an enemy within 9 blocks, or low on health), throw them:
-     * to a teammate within 8 blocks if there is one, otherwise out over the void (gone, but not theirs).
+     * Dying hands everything we carry to whoever killed us - diamonds and emeralds included. So as soon as we
+     * have some away from home (and nothing's going on - no fight, nobody close), throw them: to a teammate
+     * within 8 blocks if there is one, otherwise out over the void (gone, but never theirs).
      * Opens our inventory and drops the stacks (Ctrl+Q style) while looking that way.
      */
     private fun tossGems(): Boolean {
@@ -1075,9 +1075,10 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         if (slots.isEmpty()) return false
         val home = spawn
         if (home != null && p.getDistanceSq(home) < 20.0 * 20.0) return false // at home: the ender chest takes them
+        // right away, but never in the middle of something: no fight, nobody within 12 blocks, not bridging
+        if (fighting || chasing || retreating || towering || Navigator.isBridging() || step == Step.BREAK_BED) return false
         val e = opponent()
-        val danger = (e != null && p.getDistanceToEntity(e) < 9f) || p.health <= 8f
-        if (!danger) return false
+        if (e != null && p.getDistanceToEntity(e) < 12f) return false
         // a teammate close by?
         val mate = mc.theWorld.playerEntities.filter { it !== p && sameArmorColor(p, it) && it.getDistanceToEntity(p) < 8f }
             .minByOrNull { it.getDistanceToEntity(p) }
@@ -1095,7 +1096,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             best ?: return false // no void next to us and no teammate: keep them
         }
         val n = slots.sumOf { c.inventorySlots[it].stack.stackSize }
-        DebugLog.event("bedwars: throwing $n diamonds/emeralds ${if (mate != null) "to ${mate.name}" else "into the void"} (danger)")
+        DebugLog.event("bedwars: throwing $n diamonds/emeralds ${if (mate != null) "to ${mate.name}" else "into the void"}")
         tossAim = aim
         tossUntil = now + 2500
         tossNextAt = now + 250
