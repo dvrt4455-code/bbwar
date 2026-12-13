@@ -509,6 +509,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
                     atOurBed -> "at our bed"; closingIn -> "coming at us"; else -> "close by" }}, ${"%.1f".format(enemyDist)} blocks)")
                 chasing = true
                 guarding = false
+                if (closingIn && !atOurBed && letThemCome(enemy, enemyDist)) return
                 chase(enemy)
                 return
             }
@@ -1861,6 +1862,47 @@ class Bedwars : BotBase("/play bedwars_four_four") {
 
     private var climbLogged = false
     private var sumoMode = false
+    private var patientUntil = 0L
+    private var patientFor: String? = null
+    private var patientLogged: String? = null
+
+    /**
+     * Not every fight needs charging in: about half the time (and always when they're jumping in at us), stand
+     * our ground on solid footing, face them, a little side to side, sprint ready - they walk into our reach and
+     * eat the first hit. Not on a bridge / by the void (there we fight sumo style), not when they're at our bed.
+     */
+    private var patientStrafing = false
+
+    private fun letThemCome(e: EntityPlayer, dist: Float): Boolean {
+        val r = letThemCome0(e, dist)
+        if (!r && patientStrafing) { patientStrafing = false; Combat.stopRandomStrafe() }
+        return r
+    }
+
+    private fun letThemCome0(e: EntityPlayer, dist: Float): Boolean {
+        val me = mc.thePlayer
+        val now = System.currentTimeMillis()
+        if (patientFor != e.name) {
+            patientFor = e.name
+            // decide once per enemy for a while
+            patientUntil = if (RandomUtils.randomIntInRange(0, 99) < 50) now + 15000 else 0L
+        }
+        val jumpingIn = !e.onGround && approaching(e)
+        if (now > patientUntil && !jumpingIn) return false
+        if (!me.onGround || dist > 12f || !approaching(e)) return false
+        val solid = !(WorldUtils.airInBack(me, 2f) || WorldUtils.airOnLeft(me, 2f) || WorldUtils.airOnRight(me, 2f) || WorldUtils.airInFront(me, 2f))
+        if (!solid || onBridge(me)) return false
+        if (patientLogged != e.name) { patientLogged = e.name; DebugLog.event("bedwars: letting ${e.name} come to us (${"%.1f".format(dist)} blocks)") }
+        Navigator.stop()
+        Mouse.startTracking()
+        if (!BwWorld.hold("sword")) BwWorld.hold("pickaxe")
+        Movement.stopForward(); Movement.stopBackward(); Movement.stopSneaking()
+        Movement.startSprinting()
+        Combat.startRandomStrafe(500, 900)
+        patientStrafing = true
+        if (dist <= 3.6f) Mouse.startLeftAC() else Mouse.stopLeftAC()
+        return true
+    }
 
     /** The Sumo bot's movement (its edge play), for fights next to the void. */
     private fun sumoMove(dist: Float) {
@@ -1930,6 +1972,10 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             }
         }
         climbLogged = false
+        // they're coming in (walking or jumping at us): wait for them on our spot and get the first hit as they
+        // land in reach, rather than running into their sword
+        if (enemy0 != null && dist > 3.6f && approaching(enemy0) && letThemCome(enemy0, dist)) return
+
         // near the void (us or them) and not on a 1-wide bridge: fight like the Sumo bot - keep away from our
         // edges, never back toward the void, sneak at an edge ahead, w-tap, push them toward theirs
         if (enemy0 != null && !onBridge(enemy0) && mc.thePlayer.onGround) {
