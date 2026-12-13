@@ -269,6 +269,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         resultCounted = false
         ownBedGoneAt = 0L
         bedDeaths.clear()
+        badTossDirs.clear(); lastTossAt = 0L; tossPauseUntil = 0L
         trail.clear()
         huntBase = 0
         repositionTo = null
@@ -1145,6 +1146,12 @@ class Bedwars : BotBase("/play bedwars_four_four") {
     private var tossUntil = 0L
     private var tossNextAt = 0L
     private var tossAim: Vec3? = null
+    private val badTossDirs = HashMap<Int, Long>()
+    private var lastTossAt = 0L
+    private var lastTossDir = -1
+    private var bestDir = -1
+    private var tossPauseUntil = 0L
+    private var lastTossPos: BlockPos? = null
 
     /**
      * Dying hands everything we carry to whoever killed us - diamonds and emeralds included. So as soon as we
@@ -1172,6 +1179,7 @@ class Bedwars : BotBase("/play bedwars_four_four") {
             return true
         }
         if (step == Step.SHOPPING || step == Step.SORT || step == Step.DEAD || !p.onGround) return false
+        if (now < tossPauseUntil) return false
         val slots = gemSlots()
         if (slots.isEmpty()) return false
         val home = spawn
@@ -1184,19 +1192,47 @@ class Bedwars : BotBase("/play bedwars_four_four") {
         val mate = mc.theWorld.playerEntities.filter { it !== p && sameArmorColor(p, it) && it.getDistanceToEntity(p) < 8f }
             .minByOrNull { it.getDistanceToEntity(p) }
         val aim: Vec3 = if (mate != null) Vec3(mate.posX, mate.posY + 1.0, mate.posZ) else {
-            // the nearest direction with void under it within 3 blocks
+            // a direction where a throw really goes into the void: the way is clear (nothing at feet, head or
+            // above-head height for 4 blocks - a wall there bounced them right back to us) and there's nothing
+            // at all under where they land (2-5 blocks out, all the way down)
+            val eyes = BwWorld.eyes()
             var best: Vec3? = null
-            for (k in 0 until 16) {
+            var bestScore = -1
+            val start = RandomUtils.randomIntInRange(0, 15)
+            for (k0 in 0 until 16) {
+                val k = (k0 + start) % 16
+                if (badTossDirs[k] ?: 0L > now) continue
                 val a = Math.toRadians(k * 22.5)
-                val ok = (1..3).any { d ->
-                    val b = BlockPos(p.posX - Math.sin(a) * d, p.posY - 0.5, p.posZ + Math.cos(a) * d)
-                    (0..6).none { BwWorld.solid(b.down(it)) }
+                val sx = -Math.sin(a); val sz = Math.cos(a)
+                val clear = (1..4).all { d ->
+                    val b = BlockPos(p.posX + sx * d, p.posY + 0.1, p.posZ + sz * d)
+                    !BwWorld.solid(b) && !BwWorld.solid(b.up()) && !BwWorld.solid(b.up(2))
                 }
-                if (ok) { best = Vec3(p.posX - Math.sin(a) * 4, p.posY + 1.2, p.posZ + Math.cos(a) * 4); break }
+                if (!clear) continue
+                val voidCount = (2..5).count { d ->
+                    val b = BlockPos(p.posX + sx * d, p.posY - 0.5, p.posZ + sz * d)
+                    (0..b.y).none { BwWorld.solid(b.down(it)) }
+                }
+                if (voidCount < 3) continue
+                val target = Vec3(p.posX + sx * 4, p.posY + 2.2, p.posZ + sz * 4) // a little up: they fly further
+                if (mc.theWorld.rayTraceBlocks(eyes, target) != null) continue
+                if (voidCount > bestScore) { bestScore = voidCount; best = target; bestDir = k }
             }
-            best ?: return false // no void next to us and no teammate: keep them
+            best ?: return false // no clear drop into the void here and no teammate: keep them for now
+        }
+        // they came straight back (bounced off something, or we walked over them): that way doesn't work, and
+        // give it a rest for a bit
+        val ltp = lastTossPos
+        if (now - lastTossAt < 12000 && mate == null && ltp != null && p.getDistanceSq(ltp) < 5.0 * 5.0) {
+            badTossDirs[lastTossDir] = now + 120000
+            tossPauseUntil = now + 20000
+            DebugLog.event("bedwars: the diamonds/emeralds came back, not throwing that way again")
+            return false
         }
         val n = slots.sumOf { c.inventorySlots[it].stack.stackSize }
+        lastTossAt = now
+        lastTossDir = bestDir
+        lastTossPos = p.position
         DebugLog.event("bedwars: throwing $n diamonds/emeralds ${if (mate != null) "to ${mate.name}" else "into the void"}")
         tossAim = aim
         tossUntil = now + 2500
